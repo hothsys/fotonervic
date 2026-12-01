@@ -2,6 +2,7 @@
 
 import csv
 import html
+import importlib.util
 import io
 import json
 import logging
@@ -516,6 +517,12 @@ class ScannerHandler(SimpleHTTPRequestHandler):
             img.load()
         except Exception as e:
             return self._send_json({"error": f"Cannot decode image for repair: {e}"}, 422)
+        finally:
+            # Always reset: a decode failure returned with the flag
+            # still on, so later scans reported truncated JPEGs as ok
+            # until restart. The re-encode below then runs with the
+            # flag off, so a failed save cannot leak it either.
+            ImageFile.LOAD_TRUNCATED_IMAGES = False
 
         # Preserve EXIF and ICC profile
         exif_data = img.info.get("exif", b"")
@@ -569,28 +576,17 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         self._send_file(image_bytes, "image/jpeg", filename)
 
     def _handle_libs(self):
-        status = {}
-        try:
-            from PIL import Image
+        def _available(name):
+            try:
+                return importlib.util.find_spec(name) is not None
+            except (ImportError, ValueError):
+                return False
 
-            status["pillow"] = True
-        except ImportError:
-            status["pillow"] = False
-
-        try:
-            import rawpy
-
-            status["rawpy"] = True
-        except ImportError:
-            status["rawpy"] = False
-
-        try:
-            import pillow_heif
-
-            status["pillow_heif"] = True
-        except ImportError:
-            status["pillow_heif"] = False
-
+        status = {
+            "pillow": _available("PIL.Image"),
+            "rawpy": _available("rawpy"),
+            "pillow_heif": _available("pillow_heif"),
+        }
         self._send_json(status)
 
     def _handle_mount_status(self):
