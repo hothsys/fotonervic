@@ -516,6 +516,12 @@ class ScannerHandler(SimpleHTTPRequestHandler):
             img.load()
         except Exception as e:
             return self._send_json({"error": f"Cannot decode image for repair: {e}"}, 422)
+        finally:
+            # Always reset: a decode failure returned with the flag
+            # still on, so later scans reported truncated JPEGs as ok
+            # until restart. The re-encode below then runs with the
+            # flag off, so a failed save cannot leak it either.
+            ImageFile.LOAD_TRUNCATED_IMAGES = False
 
         # Preserve EXIF and ICC profile
         exif_data = img.info.get("exif", b"")
