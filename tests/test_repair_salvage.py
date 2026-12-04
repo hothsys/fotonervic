@@ -1,0 +1,120 @@
+"""Tests for backend/repair.py: JPEG salvage, fotonervic #50.
+
+All fixtures are generated in code (Pillow-built JPEGs with a zeroed
+prefix, or plain byte patterns); nothing from a real photo is checked in.
+The donor-table graft path for files without their own tables needs a
+realistic RST-marked scan, so it is covered by #53's suite when
+salvage_jpeg is split; these tests cover the entry checks, the donor
+helpers, and the own-tables path.
+
+Run from the repo root: python3 -m unittest discover -s tests -v
+"""
+
+import io
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from PIL import Image
+
+from backend.repair import _extract_donor_tables, _find_donor, salvage_jpeg
+
+
+def _valid_jpeg(path, size=(600, 600)):
+    Image.new("RGB", size, color="red").save(path, "JPEG")
+    return path
+
+
+class TestSalvageJpeg(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_file_too_small(self):
+        path = Path(self.tmp.name) / "small.jpg"
+        path.write_bytes(b"\x00" * 100)
+        with self.assertRaisesRegex(ValueError, "too small"):
+            salvage_jpeg(str(path))
+
+    def test_file_entirely_zeros(self):
+        path = Path(self.tmp.name) / "zeros.jpg"
+        path.write_bytes(b"\x00" * 3000)
+        with self.assertRaisesRegex(ValueError, "entirely zeros"):
+            salvage_jpeg(str(path))
+
+    def test_no_donor_in_directory(self):
+        folder = Path(self.tmp.name) / "nodonor"
+        folder.mkdir()
+        path = folder / "damaged.jpg"
+        path.write_bytes(b"\x00" * 100 + b"\x01" * 3000)
+        with self.assertRaisesRegex(ValueError, "No valid donor JPEG"):
+            salvage_jpeg(str(path))
+
+    def test_salvage_with_own_tables(self):
+        """A valid JPEG whose SOI was zeroed still has its own tables."""
+        good = _valid_jpeg(Path(self.tmp.name) / "good.jpg")
+        damaged = Path(self.tmp.name) / "damaged.jpg"
+        damaged.write_bytes(b"\x00" * 256 + good.read_bytes())
+        out, name = salvage_jpeg(str(damaged))
+        self.assertEqual(name, "damaged_salvaged.jpg")
+        img = Image.open(io.BytesIO(out))
+        img.load()
+        self.assertEqual(img.size, (600, 600))
+
+    def test_salvage_leaves_truncated_flag_clear(self):
+        """The clear recipe resets LOAD_TRUNCATED_IMAGES on every path."""
+        from PIL import ImageFile
+
+        good = _valid_jpeg(Path(self.tmp.name) / "good.jpg")
+        damaged = Path(self.tmp.name) / "damaged.jpg"
+        damaged.write_bytes(b"\x00" * 256 + good.read_bytes())
+        salvage_jpeg(str(damaged))
+        self.assertFalse(ImageFile.LOAD_TRUNCATED_IMAGES)
+
+
+class TestDonorHelpers(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_extract_donor_tables_from_valid_jpeg(self):
+        good = _valid_jpeg(Path(self.tmp.name) / "good.jpg")
+        pre_sos, sos_segment, sof_info = _extract_donor_tables(good.read_bytes())
+        self.assertTrue(pre_sos)
+        self.assertIsNotNone(sos_segment)
+        self.assertEqual(sof_info[0:2], (600, 600))
+        self.assertIn(sof_info[2], (8, 16))
+        self.assertIn(sof_info[3], (8, 16))
+
+    def test_extract_donor_tables_from_garbage(self):
+        pre_sos, sos_segment, sof_info = _extract_donor_tables(b"not a jpeg at all")
+        self.assertEqual(pre_sos, [])
+        self.assertIsNone(sos_segment)
+        self.assertIsNone(sof_info)
+
+    def test_find_donor_in_directory(self):
+        _valid_jpeg(Path(self.tmp.name) / "donor.jpg")
+        pre_sos, sos_segment, sof_info = _find_donor(
+            self.tmp.name, str(Path(self.tmp.name) / "damaged.jpg")
+        )
+        self.assertTrue(pre_sos)
+        self.assertIsNotNone(sos_segment)
+        self.assertEqual(sof_info[0:2], (600, 600))
+
+    def test_find_donor_skips_non_jpeg(self):
+        folder = Path(self.tmp.name) / "empty"
+        folder.mkdir()
+        (folder / "notes.txt").write_text("not a jpeg")
+        self.assertEqual(_find_donor(str(folder), str(folder / "x.jpg")), (None, None, None))
+
+    def test_find_donor_missing_directory(self):
+        self.assertEqual(
+            _find_donor(str(Path(self.tmp.name) / "nope"), "x.jpg"), (None, None, None)
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
