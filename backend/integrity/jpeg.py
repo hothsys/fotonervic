@@ -23,7 +23,6 @@ def check_jpeg(filepath: str):
             # Scan for APP1/EXIF segment
             header_chunk = f.read(min(2048, file_size - 2))
             has_exif = b"Exif\x00\x00" in header_chunk
-            has_jfif = b"JFIF\x00" in header_chunk
 
             # Check for SOS (Start of Scan) marker; its presence means image data exists
             f.seek(2)

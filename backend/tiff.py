@@ -189,12 +189,12 @@ def _parse_tiff_structure(filepath: str) -> dict:
 
             # ── Check image data accessibility ──────────────────────
             if found_strip_offsets and found_strip_counts:
-                for off, sz in zip(found_strip_offsets, found_strip_counts):
+                for off, sz in zip(found_strip_offsets, found_strip_counts, strict=False):
                     if off + sz > file_size:
                         result["image_data_accessible"] = False
                         break
             elif found_tile_offsets and found_tile_counts:
-                for off, sz in zip(found_tile_offsets, found_tile_counts):
+                for off, sz in zip(found_tile_offsets, found_tile_counts, strict=False):
                     if off + sz > file_size:
                         result["image_data_accessible"] = False
                         break

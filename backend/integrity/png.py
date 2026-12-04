@@ -23,7 +23,7 @@ def check_png(filepath: str):
                 return "corrupt", "Invalid PNG signature bytes"
 
             # Read first chunk (should be IHDR)
-            length_bytes = f.read(4)
+            f.read(4)
             chunk_type = f.read(4)
             if chunk_type != b"IHDR":
                 return "corrupt", f"First PNG chunk is not IHDR (got {chunk_type})"

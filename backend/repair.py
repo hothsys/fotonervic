@@ -160,12 +160,10 @@ def salvage_jpeg(filepath: str):
     # Count RST markers in the surviving data
     rst_count = 0
     first_rst_num = -1
-    first_rst_byte = -1
     for i in range(len(compressed_data) - 1):
         if compressed_data[i] == 0xFF and 0xD0 <= compressed_data[i + 1] <= 0xD7:
             if first_rst_num < 0:
                 first_rst_num = compressed_data[i + 1] - 0xD0
-                first_rst_byte = i
             rst_count += 1
 
     has_rsts = rst_count >= 10

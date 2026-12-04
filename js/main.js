@@ -17,7 +17,7 @@ document.addEventListener("click", (e) => {
   if (copyTarget) {
     e.preventDefault();
     e.stopPropagation();
-    var text = copyTarget.getAttribute("data-copy");
+    let text = copyTarget.getAttribute("data-copy");
     navigator.clipboard.writeText(text).then(() => {
       copyTarget.style.color = "var(--green)";
       copyTarget.style.borderColor = "var(--green)";
