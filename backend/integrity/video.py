@@ -40,7 +40,6 @@ def check_mp4(filepath: str):
             return "corrupt", f"File too small to be valid MP4/MOV ({file_size} bytes)"
 
         with open(filepath, "rb") as f:
-            has_ftyp = False
             has_moov = False
             has_mdat = False
             offset = 0
@@ -82,9 +81,7 @@ def check_mp4(filepath: str):
                 if atom_type not in _KNOWN_ATOMS and has_moov:
                     break
 
-                if atom_type == b"ftyp":
-                    has_ftyp = True
-                elif atom_type == b"moov":
+                if atom_type == b"moov":
                     has_moov = True
                 elif atom_type == b"mdat":
                     has_mdat = True

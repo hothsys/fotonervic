@@ -13,9 +13,9 @@ function extractPreview(btn) {
 
   xhr.onload = () => {
     if (xhr.status === 200) {
-      var filename = xhr.getResponseHeader("X-Filename") || "preview.jpg";
-      var url = URL.createObjectURL(xhr.response);
-      var a = document.createElement("a");
+      let filename = xhr.getResponseHeader("X-Filename") || "preview.jpg";
+      let url = URL.createObjectURL(xhr.response);
+      let a = document.createElement("a");
       a.href = url;
       a.download = filename;
       document.body.appendChild(a);
@@ -72,9 +72,9 @@ function repairJpeg(btn) {
 
   xhr.onload = () => {
     if (xhr.status === 200) {
-      var filename = xhr.getResponseHeader("X-Filename") || "repaired.jpg";
-      var url = URL.createObjectURL(xhr.response);
-      var a = document.createElement("a");
+      let filename = xhr.getResponseHeader("X-Filename") || "repaired.jpg";
+      let url = URL.createObjectURL(xhr.response);
+      let a = document.createElement("a");
       a.href = url;
       a.download = filename;
       document.body.appendChild(a);
@@ -139,9 +139,9 @@ function salvageImage(btn) {
 
   xhr.onload = () => {
     if (xhr.status === 200) {
-      var filename = xhr.getResponseHeader("X-Filename") || "salvaged.jpg";
-      var url = URL.createObjectURL(xhr.response);
-      var a = document.createElement("a");
+      let filename = xhr.getResponseHeader("X-Filename") || "salvaged.jpg";
+      let url = URL.createObjectURL(xhr.response);
+      let a = document.createElement("a");
       a.href = url;
       a.download = filename;
       document.body.appendChild(a);

@@ -110,14 +110,14 @@ function renderBrowseData(d) {
 
   var parts = d.current.split("/").filter(Boolean);
   var accumulated = "";
-  for (var i = 0; i < parts.length; i++) {
+  for (let i = 0; i < parts.length; i++) {
     accumulated += `/${parts[i]}`;
-    var sep = document.createElement("span");
+    let sep = document.createElement("span");
     sep.className = "browse-sep";
     sep.textContent = "/";
     bc.appendChild(sep);
 
-    var crumb = document.createElement("span");
+    let crumb = document.createElement("span");
     crumb.className = `browse-crumb${i === parts.length - 1 ? " current" : ""}`;
     crumb.textContent = parts[i];
     if (i < parts.length - 1) {
@@ -129,7 +129,7 @@ function renderBrowseData(d) {
   // Build directory list
   list.innerHTML = "";
   if (d.parent) {
-    var up = document.createElement("div");
+    let up = document.createElement("div");
     up.className = "browse-item";
     up.setAttribute("data-path", d.parent);
     up.innerHTML =
@@ -137,16 +137,16 @@ function renderBrowseData(d) {
     list.appendChild(up);
   }
   if (d.dirs.length === 0 && !d.parent) {
-    var empty = document.createElement("div");
+    let empty = document.createElement("div");
     empty.className = "browse-empty";
     empty.textContent = "No subdirectories found";
     list.appendChild(empty);
   }
-  for (var j = 0; j < d.dirs.length; j++) {
-    var item = document.createElement("div");
+  for (let j = 0; j < d.dirs.length; j++) {
+    let item = document.createElement("div");
     item.className = "browse-item";
     item.setAttribute("data-path", `${d.current}/${d.dirs[j]}`);
-    var icon =
+    let icon =
       '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/></svg>';
     item.innerHTML = `${icon}<span>${escHtml(d.dirs[j])}</span>`;
     list.appendChild(item);

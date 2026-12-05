@@ -98,7 +98,7 @@ def _fine_detail(gray):
             ratios.append(
                 [
                     math.log10(power[fm].mean() / max(power[cm].mean(), 1e-12))
-                    for fm, cm in zip(fine_masks, coarse_masks)
+                    for fm, cm in zip(fine_masks, coarse_masks, strict=False)
                 ]
             )
     if len(ratios) < 3:
