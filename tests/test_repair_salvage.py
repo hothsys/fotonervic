@@ -1,16 +1,16 @@
-"""Tests for backend/repair.py: JPEG salvage, fotonervic #50.
+"""Tests for backend/repair.py: JPEG salvage, fotonervic #50 and #53.
 
 All fixtures are generated in code (Pillow-built JPEGs with a zeroed
 prefix, or plain byte patterns); nothing from a real photo is checked in.
-The donor-table graft path for files without their own tables needs a
-realistic RST-marked scan, so it is covered by #53's suite when
-salvage_jpeg is split; these tests cover the entry checks, the donor
-helpers, and the own-tables path.
+The donor-table graft path is covered here since #53: a damaged file
+carrying only scan data is rebuilt from a donor's tables, with and
+without restart markers.
 
 Run from the repo root: python3 -m unittest discover -s tests -v
 """
 
 import io
+import struct
 import sys
 import tempfile
 import unittest
@@ -26,6 +26,40 @@ from backend.repair import _extract_donor_tables, _find_donor, salvage_jpeg
 def _valid_jpeg(path, size=(600, 600)):
     Image.new("RGB", size, color="red").save(path, "JPEG")
     return path
+
+
+def _gradient_jpeg(path, size=(256, 256), restart_blocks=0):
+    """A noisy JPEG whose scan data is large enough to salvage."""
+    img = Image.new("RGB", size)
+    px = img.load()
+    for y in range(size[1]):
+        for x in range(size[0]):
+            px[x, y] = (x % 256, y % 256, (x + y) % 256)
+    kwargs = {"format": "JPEG"}
+    if restart_blocks:
+        kwargs["restart_marker_blocks"] = restart_blocks
+    img.save(path, **kwargs)
+    return path
+
+
+def _scan_data(jpeg_bytes):
+    """Return the entropy-coded scan data of a JPEG (bytes after SOS)."""
+    pos = 2
+    while pos < len(jpeg_bytes) - 1:
+        if jpeg_bytes[pos] != 0xFF:
+            pos += 1
+            continue
+        marker = jpeg_bytes[pos + 1]
+        if marker == 0xD9:
+            return b""
+        if marker == 0x00 or 0xD0 <= marker <= 0xD7:
+            pos += 2
+            continue
+        seg_len = struct.unpack(">H", jpeg_bytes[pos + 2 : pos + 4])[0]
+        if marker == 0xDA:  # SOS: scan data follows the segment
+            return jpeg_bytes[pos + 2 + seg_len :]
+        pos += 2 + seg_len
+    return b""
 
 
 class TestSalvageJpeg(unittest.TestCase):
@@ -73,6 +107,35 @@ class TestSalvageJpeg(unittest.TestCase):
         damaged.write_bytes(b"\x00" * 256 + good.read_bytes())
         salvage_jpeg(str(damaged))
         self.assertFalse(ImageFile.LOAD_TRUNCATED_IMAGES)
+
+    def test_salvage_with_donor_graft(self):
+        """Scan data without its own tables is rebuilt from a donor's tables."""
+        donor = _gradient_jpeg(Path(self.tmp.name) / "donor.jpg")
+        damaged = Path(self.tmp.name) / "damaged.jpg"
+        damaged.write_bytes(b"\x00" * 256 + _scan_data(donor.read_bytes()))
+        out, name = salvage_jpeg(str(damaged))
+        self.assertEqual(name, "damaged_salvaged.jpg")
+        img = Image.open(io.BytesIO(out))
+        img.load()
+        self.assertEqual(img.size, (256, 256))
+
+    def test_salvage_with_donor_graft_rst(self):
+        """RST-marked scan data grafts and goes through the MCU remap."""
+        folder = Path(self.tmp.name) / "rst"
+        folder.mkdir()
+        donor = _gradient_jpeg(folder / "donor.jpg", restart_blocks=4)
+        scan = _scan_data(donor.read_bytes())
+        rst_count = sum(
+            1 for i in range(len(scan) - 1) if scan[i] == 0xFF and 0xD0 <= scan[i + 1] <= 0xD7
+        )
+        self.assertGreaterEqual(rst_count, 10)
+        damaged = folder / "damaged.jpg"
+        damaged.write_bytes(b"\x00" * 256 + scan)
+        out, name = salvage_jpeg(str(damaged))
+        self.assertEqual(name, "damaged_salvaged.jpg")
+        img = Image.open(io.BytesIO(out))
+        img.load()
+        self.assertEqual(img.size, (256, 256))
 
 
 class TestDonorHelpers(unittest.TestCase):
