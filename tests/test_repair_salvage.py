@@ -73,6 +73,12 @@ class TestSalvageJpeg(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "too small"):
             salvage_jpeg(str(path))
 
+    def test_not_a_regular_file(self):
+        path = Path(self.tmp.name) / "dir.jpg"
+        path.mkdir()
+        with self.assertRaisesRegex(ValueError, "Not a regular file"):
+            salvage_jpeg(str(path))
+
     def test_file_entirely_zeros(self):
         path = Path(self.tmp.name) / "zeros.jpg"
         path.write_bytes(b"\x00" * 3000)

@@ -335,11 +335,15 @@ def salvage_jpeg(filepath: str):
 
     Returns (image_bytes, filename) on success, raises ValueError on failure.
     """
-    file_size = os.path.getsize(filepath)
+    resolved = os.path.realpath(filepath)
+    if not os.path.isfile(resolved):
+        raise ValueError("Not a regular file")
+
+    file_size = os.path.getsize(resolved)
     if file_size < 2048:
         raise ValueError("File too small to salvage")
 
-    with open(filepath, "rb") as f:
+    with open(resolved, "rb") as f:
         damaged = f.read()
 
     # Find where leading zeros end
