@@ -12,8 +12,9 @@ from backend.formats import JPEG_EXTS
 if TYPE_CHECKING:
     from PIL import Image
 
-# MCUs per restart interval, written as the DRI segment when RSTs are present.
-_RESTART_INTERVAL = 4
+# MCUs per restart interval to try first when RSTs are present. The real
+# interval lived in the lost header, so _pick_restart_interval tests candidates.
+_DEFAULT_RESTART_INTERVAL = 4
 
 # ─── JPEG salvage (donor-table grafting + MCU remap) ─────────────────────────
 
@@ -107,6 +108,7 @@ class _DonorGraft:
     rst_count: int
     first_rst_num: int
     has_rsts: bool
+    restart_interval: int
 
 
 def _decode_with_own_tables(
@@ -166,6 +168,103 @@ def _decode_with_own_tables(
     return out_buf.read(), f"{stem}_salvaged{suffix}"
 
 
+def _decode_graft(pre_sos, sos_seg, compressed_data: bytes, interval: int | None):
+    """Decode donor tables + [DRI] + SOS + scan data. Raises ValueError on failure."""
+    from PIL import Image, ImageFile
+
+    # SOI + tables [+ DRI when the stream has RSTs] + SOS + data + EOI
+    buf = bytearray(b"\xff\xd8")
+    for seg in pre_sos:
+        buf.extend(seg)
+    if interval:
+        buf.extend(b"\xff\xdd\x00\x04")
+        buf.extend(struct.pack(">H", interval))
+    buf.extend(sos_seg)
+    buf.extend(compressed_data)
+    buf.extend(b"\xff\xd9")
+
+    ImageFile.LOAD_TRUNCATED_IMAGES = True
+    try:
+        img = Image.open(io.BytesIO(bytes(buf)))
+        img.load()
+    except Exception as e:
+        raise ValueError(f"Failed to decode grafted image: {e}") from e
+    finally:
+        ImageFile.LOAD_TRUNCATED_IMAGES = False
+    return img.copy()
+
+
+def _restart_candidates(mcu_cols: int, total_mcus: int, rst_count: int) -> list[int]:
+    """Restart intervals worth testing, default first, none that need more MCUs than exist."""
+    wanted = [_DEFAULT_RESTART_INTERVAL, *range(1, 17), 32, 64, 128]
+    wanted += [mcu_cols * k for k in (1, 2, 3, 4)] + [mcu_cols // 2]
+    out: list[int] = []
+    for r in wanted:
+        # The surviving stream holds rst_count intervals, so rst_count * r <= total_mcus.
+        if 1 <= r <= 0xFFFF and r not in out and r * rst_count <= total_mcus:
+            out.append(r)
+    return out
+
+
+def _decode_quality(image: "Image.Image", mcu_h: int) -> tuple[int, float]:
+    """(non-gray MCU rows from the top, mean neighbour-pixel difference over them).
+
+    A stream decoded with the right restart interval is smooth; with the wrong
+    one the blocks desync and come out as noise, so a lower difference is better.
+    The salvage leaves unfilled MCUs flat gray, so those rows are not counted.
+    """
+    from PIL import ImageChops, ImageStat
+
+    w, h = image.size
+    rows = 0
+    for mr in range((h + mcu_h - 1) // mcu_h - 1, -1, -1):
+        strip = image.crop((0, mr * mcu_h, w, min(h, (mr + 1) * mcu_h)))
+        if any(lo != hi for lo, hi in strip.getextrema()):
+            rows = mr + 1
+            break
+    if rows == 0 or w < 2:
+        return 0, float("inf")
+    body = image.crop((0, 0, w, min(h, rows * mcu_h)))
+    diff = ImageChops.difference(
+        body.crop((0, 0, w - 1, body.height)), body.crop((1, 0, w, body.height))
+    )
+    return rows, sum(ImageStat.Stat(diff).mean)
+
+
+def _pick_restart_interval(pre_sos, sos_seg, compressed_data, size, mcu_size, rst_count):
+    """Decode with each candidate restart interval and keep the cleanest result.
+
+    Returns (image, interval). Raises ValueError when no candidate decodes to
+    the donor size.
+    """
+    img_w, img_h = size
+    mcu_w, mcu_h = mcu_size
+    mcu_cols = img_w // mcu_w
+    total_mcus = mcu_cols * (img_h // mcu_h)
+    results = []  # (rows, diff, interval, image) in candidate order
+    last_error: ValueError | None = None
+    for interval in _restart_candidates(mcu_cols, total_mcus, rst_count):
+        try:
+            image = _decode_graft(pre_sos, sos_seg, compressed_data, interval)
+        except ValueError as e:
+            last_error = e
+            continue
+        if image.size != (img_w, img_h):
+            last_error = ValueError(
+                f"Decoded size {image.size} does not match donor {img_w}x{img_h}"
+            )
+            continue
+        rows, diff = _decode_quality(image, mcu_h)
+        results.append((rows, diff, interval, image))
+    if not results:
+        raise last_error or ValueError("No restart interval produced a decodable image")
+    # Most of the stream must decode; among those, the smoothest wins (ties keep candidate order).
+    best_rows = max(r[0] for r in results)
+    eligible = [r for r in results if r[0] == best_rows]
+    _, _, interval, image = min(eligible, key=lambda r: r[1])
+    return image, interval
+
+
 def _graft_donor_tables(filepath: str, compressed_data: bytes) -> _DonorGraft:
     """Graft donor tables onto surviving scan data and decode it.
 
@@ -174,7 +273,6 @@ def _graft_donor_tables(filepath: str, compressed_data: bytes) -> _DonorGraft:
     dimensions are invalid, or the grafted image fails to decode or does
     not match the donor size.
     """
-    from PIL import Image, ImageFile
 
     # Count RST markers in the surviving data
     rst_count = 0
@@ -201,30 +299,15 @@ def _graft_donor_tables(filepath: str, compressed_data: bytes) -> _DonorGraft:
     if total_mcus == 0:
         raise ValueError("Invalid image dimensions from donor")
 
-    # Build grafted JPEG: SOI + tables [+ DRI if RSTs present] + SOS + data + EOI
-    buf = bytearray(b"\xff\xd8")
-    for seg in pre_sos:
-        buf.extend(seg)
+    interval = _DEFAULT_RESTART_INTERVAL
     if has_rsts:
-        buf.extend(b"\xff\xdd\x00\x04")
-        buf.extend(struct.pack(">H", _RESTART_INTERVAL))
-    buf.extend(sos_seg)
-    buf.extend(compressed_data)
-    buf.extend(b"\xff\xd9")
-
-    # Decode
-    ImageFile.LOAD_TRUNCATED_IMAGES = True
-    try:
-        img = Image.open(io.BytesIO(bytes(buf)))
-        img.load()
-    except Exception as e:
-        raise ValueError(f"Failed to decode grafted image: {e}") from e
-    finally:
-        ImageFile.LOAD_TRUNCATED_IMAGES = False
-
-    decoded = img.copy()
-    if decoded.size != (img_w, img_h):
-        raise ValueError(f"Decoded size {decoded.size} does not match donor {img_w}x{img_h}")
+        decoded, interval = _pick_restart_interval(
+            pre_sos, sos_seg, compressed_data, (img_w, img_h), (mcu_w, mcu_h), rst_count
+        )
+    else:
+        decoded = _decode_graft(pre_sos, sos_seg, compressed_data, None)
+        if decoded.size != (img_w, img_h):
+            raise ValueError(f"Decoded size {decoded.size} does not match donor {img_w}x{img_h}")
 
     return _DonorGraft(
         image=decoded,
@@ -238,6 +321,7 @@ def _graft_donor_tables(filepath: str, compressed_data: bytes) -> _DonorGraft:
         rst_count=rst_count,
         first_rst_num=first_rst_num,
         has_rsts=has_rsts,
+        restart_interval=interval,
     )
 
 
@@ -275,18 +359,19 @@ def _remap_mcus(graft: _DonorGraft) -> "Image.Image":
     # Step 2: RST-marker alignment for exact P including column offset
     # Constraint: rst_count*DRI <= total_mcus-P <= rst_count*DRI + 2*DRI
     P = P_row * mcu_cols
-    rst_mcus = rst_count * _RESTART_INTERVAL
-    P_min = max(0, total_mcus - rst_mcus - 2 * _RESTART_INTERVAL)
+    interval = graft.restart_interval
+    rst_mcus = rst_count * interval
+    P_min = max(0, total_mcus - rst_mcus - 2 * interval)
     P_max = total_mcus - rst_mcus
     candidates = []
     for P_col_try in range(mcu_cols):
         P_try = P_row * mcu_cols + P_col_try
         if P_try < P_min or P_try > P_max:
             continue
-        for g in range(_RESTART_INTERVAL):
+        for g in range(interval):
             total = P_try + g
-            if total % _RESTART_INTERVAL == 0:
-                n = total // _RESTART_INTERVAL
+            if total % interval == 0:
+                n = total // interval
                 if n % 8 == first_rst_num:
                     candidates.append(P_try)
                     break

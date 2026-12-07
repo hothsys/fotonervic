@@ -20,7 +20,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PIL import Image
 
-from backend.repair import _extract_donor_tables, _find_donor, salvage_jpeg
+from backend.repair import (
+    _extract_donor_tables,
+    _find_donor,
+    _restart_candidates,
+    salvage_jpeg,
+)
 
 
 def _valid_jpeg(path, size=(600, 600)):
@@ -28,13 +33,21 @@ def _valid_jpeg(path, size=(600, 600)):
     return path
 
 
-def _gradient_jpeg(path, size=(256, 256), restart_blocks=0):
-    """A noisy JPEG whose scan data is large enough to salvage."""
+def _gradient_jpeg(path, size=(256, 256), restart_blocks=0, noise=0):
+    """A noisy JPEG whose scan data is large enough to salvage.
+
+    noise > 0 adds seeded pixel noise, so two files differ and a wrong
+    restart interval shows up as a large pixel error.
+    """
+    import random
+
+    rng = random.Random(noise)
     img = Image.new("RGB", size)
     px = img.load()
     for y in range(size[1]):
         for x in range(size[0]):
-            px[x, y] = (x % 256, y % 256, (x + y) % 256)
+            n = rng.randint(0, noise) if noise else 0
+            px[x, y] = ((x * 3 + n) % 256, (y * 2 + n) % 256, (x + y + n) % 256)
     kwargs = {"format": "JPEG"}
     if restart_blocks:
         kwargs["restart_marker_blocks"] = restart_blocks
@@ -142,6 +155,52 @@ class TestSalvageJpeg(unittest.TestCase):
         img = Image.open(io.BytesIO(out))
         img.load()
         self.assertEqual(img.size, (256, 256))
+
+
+class TestRestartInterval(unittest.TestCase):
+    """fotonervic #76: salvage must not assume restart interval 4."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def _mean_error(self, a, b):
+        from PIL import ImageChops, ImageStat
+
+        diff = ImageChops.difference(a.convert("RGB"), b.convert("RGB"))
+        return sum(ImageStat.Stat(diff).mean) / 3
+
+    def test_salvage_matches_original_for_any_interval(self):
+        for interval in (1, 2, 3, 4, 8, 16):
+            with self.subTest(interval=interval):
+                folder = Path(self.tmp.name) / f"r{interval}"
+                folder.mkdir()
+                _gradient_jpeg(folder / "donor.jpg", size=(512, 512), restart_blocks=4, noise=7)
+                _gradient_jpeg(
+                    folder / "src.jpg", size=(512, 512), restart_blocks=interval, noise=20
+                )
+                damaged = folder / "damaged.jpg"
+                damaged.write_bytes(b"\x00" * 256 + _scan_data((folder / "src.jpg").read_bytes()))
+                out, _ = salvage_jpeg(str(damaged))
+                salvaged = Image.open(io.BytesIO(out))
+                salvaged.load()
+                original = Image.open(folder / "src.jpg")
+                original.load()
+                # Re-encoding at quality 100 costs a few levels; a desynced
+                # decode costs 100+ (about 280/765 before the fix).
+                self.assertLess(self._mean_error(salvaged, original), 20)
+
+    def test_candidates_try_default_first_and_stay_in_range(self):
+        cands = _restart_candidates(mcu_cols=32, total_mcus=1024, rst_count=64)
+        self.assertEqual(cands[0], 4)
+        self.assertEqual(len(cands), len(set(cands)))
+        # rst_count * interval cannot exceed the MCUs in the image
+        self.assertTrue(all(c * 64 <= 1024 for c in cands))
+        self.assertIn(16, cands)
+        self.assertNotIn(32, cands)
+
+    def test_candidates_empty_when_stream_has_too_many_markers(self):
+        self.assertEqual(_restart_candidates(mcu_cols=4, total_mcus=16, rst_count=100), [])
 
 
 class TestDonorHelpers(unittest.TestCase):
