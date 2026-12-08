@@ -56,7 +56,10 @@ function startExifScan() {
   if (exifEventSource) exifEventSource.close();
   exifEventSource = new EventSource(`/api/exif-scan?dir=${encodeURIComponent(dir)}`);
   exifEventSource.onmessage = (e) => handleExifEvent(JSON.parse(e.data));
-  exifEventSource.onerror = () => exifDone();
+  exifEventSource.onerror = () => {
+    alert("Connection to the scanner was lost. The EXIF scan did not finish.");
+    exifDone();
+  };
 }
 
 function handleExifEvent(ev) {

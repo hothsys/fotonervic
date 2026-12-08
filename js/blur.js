@@ -59,7 +59,10 @@ function startBlurScan() {
   if (blurEventSource) blurEventSource.close();
   blurEventSource = new EventSource(`/api/blur-scan?dir=${encodeURIComponent(dir)}`);
   blurEventSource.onmessage = (e) => handleBlurEvent(JSON.parse(e.data));
-  blurEventSource.onerror = () => blurDone();
+  blurEventSource.onerror = () => {
+    alert("Connection to the scanner was lost. The blur check did not finish.");
+    blurDone();
+  };
 }
 
 function handleBlurEvent(ev) {

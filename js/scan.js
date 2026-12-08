@@ -57,8 +57,12 @@ function startScan() {
     handleEvent(ev);
   };
 
+  // The stream is closed in scanDone() after a complete, cancelled or error
+  // event, so an error here means the connection died mid-scan. Partial
+  // results are shown but not saved as a finished scan.
   eventSource.onerror = () => {
-    scanDone();
+    alert("Connection to the scanner was lost. This scan did not finish and was not saved.");
+    scanDone(undefined, undefined, true);
   };
 }
 
@@ -228,7 +232,7 @@ function updateSummary() {
   document.getElementById("summary-bar").style.display = "flex";
 }
 
-function scanDone(scanned, issues) {
+function scanDone(scanned, issues, interrupted = false) {
   if (eventSource) {
     eventSource.close();
     eventSource = null;
@@ -248,7 +252,7 @@ function scanDone(scanned, issues) {
       Object.keys(folderData).length +
       " folder" +
       (Object.keys(folderData).length !== 1 ? "s" : "");
-    saveScan();
+    if (!interrupted) saveScan();
   }
   applyFilter();
 }
