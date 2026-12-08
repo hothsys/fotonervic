@@ -65,6 +65,45 @@ class ScannerHandler(SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "no-cache")
         super().end_headers()
 
+    # ── Host and Origin guard (blocks DNS rebinding and cross-site requests) ──
+
+    def _allowed_hosts(self):
+        """Host values that name this server: the three local spellings with the
+        port it is actually bound to, so a non-default port works too."""
+        port = self.server.server_address[1]
+        return {f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}"}
+
+    def _rejection(self):
+        """Why this request must be refused, or None. Every request needs a Host
+        that names this server. A request that changes state (anything but GET
+        or HEAD) that carries an Origin needs one that is this server's own page;
+        a missing Origin is a local non-browser client, which browsers never send."""
+        hosts = self._allowed_hosts()
+        host = (self.headers.get("Host") or "").lower()
+        if host not in hosts:
+            return f"unexpected Host {host[:80]!r}"
+        origin = self.headers.get("Origin")
+        allowed_origins = {f"http://{h}" for h in hosts}
+        if (
+            self.command not in ("GET", "HEAD")
+            and origin is not None
+            and origin.lower() not in allowed_origins
+        ):
+            return f"unexpected Origin {origin[:80]!r}"
+        return None
+
+    def parse_request(self):
+        """Check Host and Origin once the headers are read, before any routing,
+        so the static files and every /api/ route are covered the same way."""
+        if not super().parse_request():
+            return False
+        reason = self._rejection()
+        if reason:
+            log.warning(f"{self.command} {self._route_path()} -> 403: {reason}")
+            self.send_error(403)
+            return False
+        return True
+
     def _send_json(self, data, status=200):
         if status >= 400:
             error = data.get("error") if isinstance(data, dict) else data
