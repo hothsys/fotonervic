@@ -35,6 +35,10 @@ from backend.tiff import _find_best_embedded_preview
 
 log = logging.getLogger(__name__)
 
+# Cap on JSON request bodies, in bytes. A larger Content-Length claim is
+# refused with 413 instead of being read.
+MAX_JSON_BODY = 1_048_576
+
 # ─── HTTP server ──────────────────────────────────────────────────────────────
 
 
@@ -126,7 +130,26 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         self.wfile.write(data)
 
     def _read_json_body(self):
-        length = int(self.headers.get("Content-Length", 0))
+        """Parsed JSON body, or {} for an empty one. A missing Content-Length
+        reads as 0. A malformed or negative value gets a 400, and a claim
+        over the cap gets a 413 with the connection closed, without reading
+        the body. Both error cases send the response here and return None,
+        so the caller stops."""
+        raw = self.headers.get("Content-Length")
+        if raw is None:
+            return {}
+        try:
+            length = int(raw)
+        except ValueError:
+            self._send_json({"error": "Invalid Content-Length"}, 400)
+            return None
+        if length < 0:
+            self._send_json({"error": "Invalid Content-Length"}, 400)
+            return None
+        if length > MAX_JSON_BODY:
+            self.close_connection = True
+            self._send_json({"error": "Request body too large"}, 413)
+            return None
         if length == 0:
             return {}
         try:
@@ -485,6 +508,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
 
     def _handle_reveal(self):
         data = self._read_json_body()
+        if data is None:
+            return
         target = data.get("path", "")
         if not target or not os.path.exists(target):
             return self._send_json({"error": "Path not found"}, 404)
@@ -509,6 +534,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
 
     def _handle_extract_preview(self):
         data = self._read_json_body()
+        if data is None:
+            return
         filepath = data.get("filepath", "")
 
         if not filepath or not os.path.exists(filepath):
@@ -537,6 +564,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
 
     def _handle_repair_jpeg(self):
         data = self._read_json_body()
+        if data is None:
+            return
         filepath = data.get("filepath", "")
 
         if not filepath or not os.path.exists(filepath):
@@ -596,6 +625,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
 
     def _handle_salvage_image(self):
         data = self._read_json_body()
+        if data is None:
+            return
         filepath = data.get("filepath", "")
 
         if not filepath or not os.path.exists(filepath):
