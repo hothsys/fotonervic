@@ -139,6 +139,18 @@ async function loadSelectedScan(sel) {
   hideScanResults();
   hideExifResults();
   hideBlurResults();
+  // After a server restart the server has forgotten which folders were scanned, and
+  // it only serves files under those. Register this scan's folder before its
+  // thumbnails and previews are requested.
+  if (saved.dir) {
+    try {
+      await fetch("/api/register-root", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dir: saved.dir }),
+      });
+    } catch (e) {}
+  }
   restoreScan(saved);
   scheduleDirCount(true);
 }

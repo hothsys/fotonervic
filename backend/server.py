@@ -35,6 +35,34 @@ from backend.tiff import _find_best_embedded_preview
 
 log = logging.getLogger(__name__)
 
+# ─── Scanned folders ──────────────────────────────────────────────────────────
+# The file endpoints only open files under a folder the app has scanned in this
+# server run, or a saved scan's folder the page has registered again after a
+# restart. Roots are stored as realpaths, so a symlink or ".." cannot step out.
+
+SCANNED_ROOTS = set()
+
+
+def _register_root(path):
+    """Remember a folder as scanned. False when it is not an existing directory."""
+    real = os.path.realpath(path)
+    if not os.path.isdir(real):
+        return False
+    SCANNED_ROOTS.add(real)
+    return True
+
+
+def _is_under_scanned_root(path):
+    real = os.path.realpath(path)
+    for root in list(SCANNED_ROOTS):
+        try:
+            if os.path.commonpath([real, root]) == root:
+                return True
+        except ValueError:  # different drives or a mix of absolute and relative
+            continue
+    return False
+
+
 # ─── HTTP server ──────────────────────────────────────────────────────────────
 
 
@@ -204,6 +232,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
                 self._handle_repair_jpeg()
             elif path == "/api/salvage-image":
                 self._handle_salvage_image()
+            elif path == "/api/register-root":
+                self._handle_register_root()
             elif path == "/api/clear-cache":
                 self._handle_clear_cache()
             else:
@@ -233,6 +263,7 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         root_dir = params.get("dir", [""])[0].strip()
         if not root_dir:
             return self._send_json({"error": "No directory specified"}, 400)
+        _register_root(root_dir)
 
         cancel = _start_job(scan_state)
         results = scan_state["results"]
@@ -267,6 +298,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
     def _handle_thumbnail(self):
         params = self._query_params()
         filepath = params.get("path", [""])[0].strip()
+        if filepath and not _is_under_scanned_root(filepath):
+            return self._send_json({"error": "Path is outside the scanned folders"}, 400)
 
         if not filepath or not os.path.exists(filepath):
             self.send_error(404)
@@ -298,6 +331,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         params = self._query_params()
         filepath = params.get("path", [""])[0].strip()
         full = params.get("full", ["0"])[0] == "1"
+        if filepath and not _is_under_scanned_root(filepath):
+            return self._send_json({"error": "Path is outside the scanned folders"}, 400)
         if not filepath or not os.path.isfile(filepath):
             self.send_error(404)
             return
@@ -313,6 +348,18 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "public, max-age=86400")
         self.end_headers()
         self.wfile.write(data)
+
+    def _handle_register_root(self):
+        """POST /api/register-root {"dir": ...}: the page re-registers a saved scan's
+        folder after a server restart. Only this server's own page can post here
+        (the Host and Origin guard), and the folder must exist."""
+        data = self._read_json_body()
+        if data is None:
+            return
+        root_dir = str(data.get("dir", "")).strip()
+        if not root_dir or not _register_root(root_dir):
+            return self._send_json({"error": "Not an existing directory"}, 400)
+        self._send_json({"ok": True})
 
     def _handle_clear_cache(self):
         """Empty the server's thumbnail and preview caches and tell the browser to drop its
@@ -338,6 +385,7 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         root_dir = params.get("dir", [""])[0].strip()
         if not root_dir:
             return self._send_json({"error": "No directory specified"}, 400)
+        _register_root(root_dir)
 
         cancel = _start_job(exif_state)
         results = exif_state["results"]
@@ -364,6 +412,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
     def _handle_integrity(self):
         """Integrity check for one file: GET /api/integrity?path=..."""
         filepath = self._query_params().get("path", [""])[0].strip()
+        if filepath and not _is_under_scanned_root(filepath):
+            return self._send_json({"error": "Path is outside the scanned folders"}, 400)
         if not filepath or not os.path.isfile(filepath):
             return self._send_json({"error": "File not found"}, 404)
         self._send_json({"path": filepath, **check_integrity(filepath)})
@@ -372,6 +422,7 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         root_dir = self._query_params().get("dir", [""])[0].strip()
         if not root_dir:
             return self._send_json({"error": "No directory specified"}, 400)
+        _register_root(root_dir)
 
         cancel = _start_job(count_state)  # cancels a count still running for an older path
         self.send_response(200)
@@ -394,6 +445,7 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         root_dir = params.get("dir", [""])[0].strip()
         if not root_dir:
             return self._send_json({"error": "No directory specified"}, 400)
+        _register_root(root_dir)
 
         cancel = _start_job(blur_state)
         results = blur_state["results"]
@@ -511,6 +563,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         data = self._read_json_body()
         filepath = data.get("filepath", "")
 
+        if filepath and not _is_under_scanned_root(filepath):
+            return self._send_json({"error": "Path is outside the scanned folders"}, 400)
         if not filepath or not os.path.exists(filepath):
             return self._send_json({"error": "File not found"}, 404)
 
@@ -539,6 +593,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         data = self._read_json_body()
         filepath = data.get("filepath", "")
 
+        if filepath and not _is_under_scanned_root(filepath):
+            return self._send_json({"error": "Path is outside the scanned folders"}, 400)
         if not filepath or not os.path.exists(filepath):
             return self._send_json({"error": "File not found"}, 404)
 
@@ -598,6 +654,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         data = self._read_json_body()
         filepath = data.get("filepath", "")
 
+        if filepath and not _is_under_scanned_root(filepath):
+            return self._send_json({"error": "Path is outside the scanned folders"}, 400)
         if not filepath or not os.path.exists(filepath):
             return self._send_json({"error": "File not found"}, 404)
 
