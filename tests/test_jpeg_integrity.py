@@ -9,6 +9,8 @@ Run from the repo root: python3 -m unittest discover -s tests -v
 
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -18,6 +20,7 @@ from PIL import Image
 
 from backend.integrity import check_integrity
 from backend.integrity.jpeg import check_jpeg
+from backend.pilflag import truncated_images_allowed
 
 
 def _valid_jpeg(path, size=(200, 200), with_exif=False):
@@ -111,6 +114,38 @@ class TestCheckJpeg(unittest.TestCase):
         self.assertEqual(result, {"integrity": "ok", "integrity_reason": None})
         bad = self._write("bad.jpg", b"not a jpeg")
         self.assertEqual(check_integrity(bad)["integrity"], "corrupt")
+
+
+class TestConcurrentFlag(unittest.TestCase):
+    """#80: a strict check must never run while another thread holds
+    LOAD_TRUNCATED_IMAGES True (process-wide flag)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_check_jpeg_blocks_until_flag_holder_releases(self):
+        good = _valid_jpeg(Path(self.tmp.name) / "good.jpg")
+        data = good.read_bytes()
+        cut = Path(self.tmp.name) / "cut.jpg"
+        cut.write_bytes(data[: int(len(data) * 0.75)])  # SOS present, decode fails
+
+        results = []
+
+        def run_check():
+            results.append(check_jpeg(str(cut))[0])
+
+        # Hold the lock with the flag True, as a preview or repair decode does.
+        # The checker must wait for release; a non-locking checker would read
+        # the flag True and wrongly report "ok".
+        with truncated_images_allowed():
+            t = threading.Thread(target=run_check)
+            t.start()
+            time.sleep(0.5)
+            self.assertTrue(t.is_alive(), "check_jpeg did not wait for the flag holder")
+            self.assertEqual(results, [])
+        t.join(timeout=10)
+        self.assertEqual(results, ["partial"])
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from backend.formats import JPEG_EXTS
+from backend.pilflag import truncated_images_allowed
 
 if TYPE_CHECKING:
     from PIL import Image
@@ -120,7 +121,7 @@ def _decode_with_own_tables(
     are found. Raises ValueError when own tables are found but the decode
     fails, so the caller does not fall through to donor grafting.
     """
-    from PIL import Image, ImageFile
+    from PIL import Image
 
     # Scan for a main-image SOF0 (FF C0) followed eventually by SOS (FF DA).
     # If found, we just need to prepend SOI + the tables already in the file.
@@ -151,14 +152,12 @@ def _decode_with_own_tables(
 
     # File has its own tables: just prepend SOI and decode
     reconstructed = b"\xff\xd8" + damaged[own_tables_offset:]
-    ImageFile.LOAD_TRUNCATED_IMAGES = True
     try:
-        img = Image.open(io.BytesIO(reconstructed))
-        img.load()
+        with truncated_images_allowed():
+            img = Image.open(io.BytesIO(reconstructed))
+            img.load()
     except Exception as e:
         raise ValueError(f"Failed to decode with embedded tables: {e}") from e
-    finally:
-        ImageFile.LOAD_TRUNCATED_IMAGES = False
 
     out_buf = io.BytesIO()
     img.save(out_buf, "JPEG", quality=100, subsampling="4:2:0")
@@ -170,7 +169,7 @@ def _decode_with_own_tables(
 
 def _decode_graft(pre_sos, sos_seg, compressed_data: bytes, interval: int | None):
     """Decode donor tables + [DRI] + SOS + scan data. Raises ValueError on failure."""
-    from PIL import Image, ImageFile
+    from PIL import Image
 
     # SOI + tables [+ DRI when the stream has RSTs] + SOS + data + EOI
     buf = bytearray(b"\xff\xd8")
@@ -183,14 +182,12 @@ def _decode_graft(pre_sos, sos_seg, compressed_data: bytes, interval: int | None
     buf.extend(compressed_data)
     buf.extend(b"\xff\xd9")
 
-    ImageFile.LOAD_TRUNCATED_IMAGES = True
     try:
-        img = Image.open(io.BytesIO(bytes(buf)))
-        img.load()
+        with truncated_images_allowed():
+            img = Image.open(io.BytesIO(bytes(buf)))
+            img.load()
     except Exception as e:
         raise ValueError(f"Failed to decode grafted image: {e}") from e
-    finally:
-        ImageFile.LOAD_TRUNCATED_IMAGES = False
     return img.copy()
 
 

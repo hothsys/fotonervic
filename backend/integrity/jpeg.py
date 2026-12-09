@@ -47,9 +47,13 @@ def check_jpeg(filepath: str):
         try:
             from PIL import Image
 
-            # Do NOT set LOAD_TRUNCATED_IMAGES so truncated files raise exceptions
-            img = Image.open(filepath)
-            img.load()
+            from backend.pilflag import flag_lock
+
+            # Take the shared lock, so no thread can hold LOAD_TRUNCATED_IMAGES
+            # True while the strict decode runs (#80). The flag itself stays off.
+            with flag_lock:
+                img = Image.open(filepath)
+                img.load()
             return "ok", None
 
         except Exception as e:
