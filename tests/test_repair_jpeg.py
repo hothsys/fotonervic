@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PIL import Image, ImageFile
 
+from backend import server
 from backend.server import ScannerHandler
 
 
@@ -42,6 +43,9 @@ class TestRepairJpegFlagReset(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        server.SCANNED_ROOTS.clear()
+        self.addCleanup(server.SCANNED_ROOTS.clear)
+        server._register_root(self.tmp.name)
         ImageFile.LOAD_TRUNCATED_IMAGES = False
 
     def tearDown(self):

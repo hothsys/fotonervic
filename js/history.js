@@ -139,6 +139,25 @@ async function loadSelectedScan(sel) {
   hideScanResults();
   hideExifResults();
   hideBlurResults();
+  // After a server restart the server has forgotten which folders were scanned, and
+  // it only serves files under those. Register this scan's folder before its
+  // thumbnails and previews are requested.
+  if (saved.dir) {
+    let registered = false;
+    try {
+      const res = await fetch("/api/register-root", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dir: saved.dir }),
+      });
+      registered = res.ok;
+    } catch (e) {}
+    if (!registered) {
+      alert(
+        "The folder for this scan could not be opened. It may have been moved or deleted, so thumbnails and previews will not load.",
+      );
+    }
+  }
   restoreScan(saved);
   scheduleDirCount(true);
 }

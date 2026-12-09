@@ -1,0 +1,130 @@
+"""Regression tests for fotonervic #84: the file endpoints only open scanned folders.
+
+The thumbnail, preview, integrity, extract-preview, repair-jpeg and salvage-image
+endpoints take a client-supplied path. They now refuse (400) any path outside a
+folder that was scanned in this server run or registered again by the page for a
+saved scan.
+
+Stdlib unittest only. Run from the repo root: python3 -m unittest discover -s tests -v
+"""
+
+import http.client
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+from urllib.parse import quote
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from backend import server
+from backend.server import AppServer, ScannerHandler
+
+
+class PathGuardTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = AppServer(("127.0.0.1", 0), ScannerHandler)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        server.SCANNED_ROOTS.clear()
+        self.addCleanup(server.SCANNED_ROOTS.clear)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name).resolve()
+        self.root = base / "scanned"
+        self.other = base / "other"
+        self.root.mkdir()
+        self.other.mkdir()
+        self.inside = self.root / "a.jpg"
+        self.outside = self.other / "b.jpg"
+        self.inside.write_bytes(b"x")
+        self.outside.write_bytes(b"x")
+
+    def request(self, method, path, payload=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            body = json.dumps(payload).encode() if payload is not None else None
+            headers = {"Host": f"localhost:{self.port}"}
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+            conn.request(method, path, body=body, headers=headers)
+            return conn.getresponse().status
+        finally:
+            conn.close()
+
+    def integrity(self, path):
+        with mock.patch("backend.server.check_integrity", return_value={}):
+            return self.request("GET", f"/api/integrity?path={quote(str(path))}")
+
+    def register(self, path):
+        return self.request("POST", "/api/register-root", {"dir": str(path)})
+
+    def test_nothing_is_served_before_a_folder_is_registered(self):
+        self.assertEqual(self.integrity(self.inside), 400)
+
+    def test_a_file_inside_a_registered_folder_is_served(self):
+        self.assertEqual(self.register(self.root), 200)
+        self.assertEqual(self.integrity(self.inside), 200)
+
+    def test_a_file_outside_the_registered_folder_is_refused(self):
+        self.register(self.root)
+        self.assertEqual(self.integrity(self.outside), 400)
+
+    def test_dotdot_cannot_step_out(self):
+        self.register(self.root)
+        sneaky = self.root / ".." / "other" / "b.jpg"
+        self.assertEqual(self.integrity(sneaky), 400)
+
+    def test_a_symlink_out_of_the_folder_is_refused(self):
+        self.register(self.root)
+        link = self.root / "link.jpg"
+        os.symlink(self.outside, link)
+        self.assertEqual(self.integrity(link), 400)
+
+    def test_a_sibling_folder_with_the_same_prefix_is_refused(self):
+        sibling = self.root.parent / "scanned-extra"
+        sibling.mkdir()
+        (sibling / "c.jpg").write_bytes(b"x")
+        self.register(self.root)
+        self.assertEqual(self.integrity(sibling / "c.jpg"), 400)
+
+    def test_register_root_refuses_a_missing_folder_and_a_file(self):
+        self.assertEqual(self.register(self.root / "nope"), 400)
+        self.assertEqual(self.register(self.inside), 400)
+        self.assertEqual(self.request("POST", "/api/register-root", {}), 400)
+
+    def test_a_scan_registers_its_folder(self):
+        with mock.patch("backend.server.scan_directory_gen", lambda root, cancel: iter(())):
+            self.request("GET", f"/api/scan?dir={quote(str(self.root))}")
+        self.assertEqual(self.integrity(self.inside), 200)
+
+    def test_the_post_endpoints_refuse_a_path_outside(self):
+        self.register(self.root)
+        for route in ("/api/extract-preview", "/api/repair-jpeg", "/api/salvage-image"):
+            with self.subTest(route=route):
+                self.assertEqual(self.request("POST", route, {"filepath": str(self.outside)}), 400)
+
+    def test_thumbnail_and_preview_refuse_a_path_outside(self):
+        self.register(self.root)
+        for route in ("/api/thumbnail", "/api/preview"):
+            with self.subTest(route=route):
+                self.assertEqual(
+                    self.request("GET", f"{route}?path={quote(str(self.outside))}"), 400
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
