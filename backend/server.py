@@ -58,6 +58,11 @@ class AppServer(ThreadingHTTPServer):
 
 
 class ScannerHandler(SimpleHTTPRequestHandler):
+    # Set per request: whether the response headers went out, and whether the
+    # response is an event stream. An unexpected error needs both to answer correctly.
+    _headers_sent = False
+    _streaming = False
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=APP_DIR, **kwargs)
 
@@ -68,6 +73,29 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         if not self.path.startswith("/api/"):
             self.send_header("Cache-Control", "no-cache")
         super().end_headers()
+        self._headers_sent = True
+
+    def send_header(self, keyword, value):
+        if keyword.lower() == "content-type" and "text/event-stream" in str(value):
+            self._streaming = True
+        super().send_header(keyword, value)
+
+    def _fail_unexpected(self):
+        """A handler raised something unexpected. Log it with the traceback and
+        answer instead of dropping the connection: a 500 JSON error before the
+        headers are out, one error event on an event stream after. A response
+        that is half sent in any other way is closed."""
+        log.error(f"{self.command} {self._route_path()} failed", exc_info=True)
+        try:
+            if not self._headers_sent:
+                self._send_json({"error": "Internal server error"}, 500)
+            elif self._streaming:
+                message = json.dumps({"type": "error", "message": "Internal server error"})
+                self.wfile.write(f"data: {message}\n\n".encode())
+                self.wfile.flush()
+        except OSError:
+            pass
+        self.close_connection = True
 
     # ── Host and Origin guard (blocks DNS rebinding and cross-site requests) ──
 
@@ -101,6 +129,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         so the static files and every /api/ route are covered the same way."""
         if not super().parse_request():
             return False
+        self._headers_sent = False
+        self._streaming = False
         reason = self._rejection()
         if reason:
             log.warning(f"{self.command} {self._route_path()} -> 403: {reason}")
@@ -200,6 +230,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
                 super().do_GET()
         except (ConnectionResetError, BrokenPipeError):
             pass
+        except Exception:
+            self._fail_unexpected()
 
     # ── POST routes ──
 
@@ -233,6 +265,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
                 self.send_error(404)
         except (ConnectionResetError, BrokenPipeError):
             pass
+        except Exception:
+            self._fail_unexpected()
 
     # ── Handler methods ──
 
