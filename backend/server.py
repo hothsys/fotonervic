@@ -670,17 +670,15 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         try:
             from PIL import Image, ImageFile
 
-            ImageFile.LOAD_TRUNCATED_IMAGES = True
-            img = Image.open(filepath)
-            img.load()
+            from backend.pilflag import truncated_images_allowed
+
+            # truncated_images_allowed resets the flag on every path (#55),
+            # and holds the shared lock so no strict check runs meanwhile (#80).
+            with truncated_images_allowed():
+                img = Image.open(filepath)
+                img.load()
         except Exception as e:
             return self._send_json({"error": f"Cannot decode image for repair: {e}"}, 422)
-        finally:
-            # Always reset: a decode failure returned with the flag
-            # still on, so later scans reported truncated JPEGs as ok
-            # until restart. The re-encode below then runs with the
-            # flag off, so a failed save cannot leak it either.
-            ImageFile.LOAD_TRUNCATED_IMAGES = False
 
         # Preserve EXIF and ICC profile
         exif_data = img.info.get("exif", b"")

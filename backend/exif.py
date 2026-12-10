@@ -12,6 +12,7 @@ from backend.formats import HEIC_EXTS, RAW_EXTS, SUPPORTED_EXTENSIONS, VIDEO_EXT
 from backend.integrity import check_integrity
 from backend.integrity.heic import _parse_heif_structure
 from backend.jobs import log_scan, run_in_threads
+from backend.pilflag import truncated_images_allowed
 
 # ─── EXIF extraction ──────────────────────────────────────────────────────────
 # Metadata is read by ExifTool (backend/exiftool.py). The functions below are
@@ -316,129 +317,127 @@ def extract_exif(filepath: str) -> dict:
     it's available (backend/exiftool.py), else by the basic built-in reader;
     dimensions always come from the file itself (as displayed, so they match
     thumbnails). metadata_source says which reader was used."""
-    from PIL import Image, ImageFile
+    from PIL import Image
 
-    ImageFile.LOAD_TRUNCATED_IMAGES = True
-
-    ext = Path(filepath).suffix.lower()
-    result = {
-        "has_exif": False,
-        "make": None,
-        "model": None,
-        "lens": None,
-        "date": None,
-        "iso": None,
-        "aperture": None,
-        "shutter": None,
-        "focal_length": None,
-        "flash": None,
-        "width": None,
-        "height": None,
-        "gps_lat": None,
-        "gps_lng": None,
-        "metadata_source": None,
-        "metadata_note": None,
-        "metadata_note_kind": None,
-    }
-
-    meta = read_metadata(filepath)  # None without ExifTool
-    by_exiftool = bool(meta) and _exiftool_fields(meta)["has_exif"]
-    signature = (
-        {
-            "toolkit": meta.get("XMPToolkit"),
-            "creator": meta.get("CreatorTool"),
-            "software": meta.get("Software"),
+    with truncated_images_allowed():
+        ext = Path(filepath).suffix.lower()
+        result = {
+            "has_exif": False,
+            "make": None,
+            "model": None,
+            "lens": None,
+            "date": None,
+            "iso": None,
+            "aperture": None,
+            "shutter": None,
+            "focal_length": None,
+            "flash": None,
+            "width": None,
+            "height": None,
+            "gps_lat": None,
+            "gps_lng": None,
+            "metadata_source": None,
+            "metadata_note": None,
+            "metadata_note_kind": None,
         }
-        if meta
-        else {}
-    )
-    if by_exiftool:
-        result.update(_exiftool_fields(meta))
-        result["metadata_source"] = "exiftool"
 
-    def builtin(fields):
-        # Built-in reader: only when ExifTool isn't available or found nothing
-        if not by_exiftool and fields.get("has_exif"):
-            result.update(fields)
-            result["metadata_source"] = "built-in"
+        meta = read_metadata(filepath)  # None without ExifTool
+        by_exiftool = bool(meta) and _exiftool_fields(meta)["has_exif"]
+        signature = (
+            {
+                "toolkit": meta.get("XMPToolkit"),
+                "creator": meta.get("CreatorTool"),
+                "software": meta.get("Software"),
+            }
+            if meta
+            else {}
+        )
+        if by_exiftool:
+            result.update(_exiftool_fields(meta))
+            result["metadata_source"] = "exiftool"
 
-    try:
-        if ext in VIDEO_EXTS:
-            if meta:  # only ExifTool reads video metadata
-                w, h = meta.get("ImageWidth"), meta.get("ImageHeight")
-                if isinstance(w, int) and isinstance(h, int) and w and h:
-                    if meta.get("Rotation") in (90, 270):  # recorded in portrait
-                        w, h = h, w
-                    result["width"], result["height"] = w, h
-            ImageFile.LOAD_TRUNCATED_IMAGES = False
-            return result
+        def builtin(fields):
+            # Built-in reader: only when ExifTool isn't available or found nothing
+            if not by_exiftool and fields.get("has_exif"):
+                result.update(fields)
+                result["metadata_source"] = "built-in"
 
-        if ext in HEIC_EXTS:
-            try:
-                import pillow_heif
+        try:
+            if ext in VIDEO_EXTS:
+                if meta:  # only ExifTool reads video metadata
+                    w, h = meta.get("ImageWidth"), meta.get("ImageHeight")
+                    if isinstance(w, int) and isinstance(h, int) and w and h:
+                        if meta.get("Rotation") in (90, 270):  # recorded in portrait
+                            w, h = h, w
+                        result["width"], result["height"] = w, h
+                return result
 
-                pillow_heif.register_heif_opener()
-            except ImportError:
-                pass
+            if ext in HEIC_EXTS:
+                try:
+                    import pillow_heif
 
-        if ext in RAW_EXTS:
-            if not by_exiftool:
-                try:  # Pillow opens some TIFF-based RAWs (e.g. NEF)
-                    with Image.open(filepath) as img:
-                        builtin(_extract_pillow_exif(img))
+                    pillow_heif.register_heif_opener()
+                except ImportError:
+                    pass
+
+            if ext in RAW_EXTS:
+                if not by_exiftool:
+                    try:  # Pillow opens some TIFF-based RAWs (e.g. NEF)
+                        with Image.open(filepath) as img:
+                            builtin(_extract_pillow_exif(img))
+                    except Exception:
+                        pass
+                # Dimensions of the decoded image (LibRaw's sizes exclude the
+                # masked sensor border that raw_image includes)
+                try:
+                    import rawpy
+
+                    with rawpy.imread(filepath) as raw:
+                        w, h = raw.sizes.width, raw.sizes.height
+                        if raw.sizes.flip in (5, 6):  # portrait: rotated 90 degrees
+                            w, h = h, w
+                        result["width"] = w
+                        result["height"] = h
                 except Exception:
                     pass
-            # Dimensions of the decoded image (LibRaw's sizes exclude the
-            # masked sensor border that raw_image includes)
-            try:
-                import rawpy
+                if result["width"] is None:
+                    try:
+                        with Image.open(filepath) as img:
+                            result["width"], result["height"] = img.size
+                    except Exception:
+                        pass
+                return result
 
-                with rawpy.imread(filepath) as raw:
-                    w, h = raw.sizes.width, raw.sizes.height
-                    if raw.sizes.flip in (5, 6):  # portrait: rotated 90 degrees
-                        w, h = h, w
-                    result["width"] = w
-                    result["height"] = h
+            # JPEG, PNG, TIFF, WebP, HEIC, BMP, GIF
+            try:
+                with Image.open(filepath) as img:
+                    img_w, img_h = img.size
+                    if _image_orientation(img, filepath) in (5, 6, 7, 8):
+                        img_w, img_h = img_h, img_w  # report as displayed, not as stored
+                    if not by_exiftool:
+                        builtin(_extract_pillow_exif(img))
+                        xmp = img.info.get("xmp") or b""
+                        if isinstance(xmp, str):
+                            xmp = xmp.encode("utf-8", "replace")
+                        creator = re.search(
+                            rb'CreatorTool="([^"]*)"|<xmp:CreatorTool>([^<]*)<', xmp
+                        )
+                        signature = {
+                            "toolkit": "Adobe XMP Core" if b"Adobe XMP Core" in xmp else None,
+                            "creator": (creator.group(1) or creator.group(2)).decode(
+                                "utf-8", "replace"
+                            )
+                            if creator
+                            else None,
+                            "software": img.getexif().get(305),
+                        }
+                # Prefer actual image dimensions over EXIF-reported ones
+                result["width"] = img_w
+                result["height"] = img_h
             except Exception:
                 pass
-            if result["width"] is None:
-                try:
-                    with Image.open(filepath) as img:
-                        result["width"], result["height"] = img.size
-                except Exception:
-                    pass
-            ImageFile.LOAD_TRUNCATED_IMAGES = False
-            return result
-
-        # JPEG, PNG, TIFF, WebP, HEIC, BMP, GIF
-        try:
-            with Image.open(filepath) as img:
-                img_w, img_h = img.size
-                if _image_orientation(img, filepath) in (5, 6, 7, 8):
-                    img_w, img_h = img_h, img_w  # report as displayed, not as stored
-                if not by_exiftool:
-                    builtin(_extract_pillow_exif(img))
-                    xmp = img.info.get("xmp") or b""
-                    if isinstance(xmp, str):
-                        xmp = xmp.encode("utf-8", "replace")
-                    creator = re.search(rb'CreatorTool="([^"]*)"|<xmp:CreatorTool>([^<]*)<', xmp)
-                    signature = {
-                        "toolkit": "Adobe XMP Core" if b"Adobe XMP Core" in xmp else None,
-                        "creator": (creator.group(1) or creator.group(2)).decode("utf-8", "replace")
-                        if creator
-                        else None,
-                        "software": img.getexif().get(305),
-                    }
-            # Prefer actual image dimensions over EXIF-reported ones
-            result["width"] = img_w
-            result["height"] = img_h
         except Exception:
             pass
-
-    except Exception:
-        pass
-    finally:
-        ImageFile.LOAD_TRUNCATED_IMAGES = False
 
     if ext not in VIDEO_EXTS and ext not in RAW_EXTS and result["width"]:
         result["metadata_note_kind"], result["metadata_note"] = _metadata_note(

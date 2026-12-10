@@ -20,6 +20,7 @@ from backend.exif import (
     _image_orientation,
 )
 from backend.formats import HEIC_EXTS, RAW_EXTS, VIDEO_EXTS
+from backend.pilflag import truncated_images_allowed
 
 PREVIEW_SIZE = 2560  # long side of the screen-size version (sharp on Retina displays)
 PREVIEW_MIN_EMBEDDED = (
@@ -125,11 +126,11 @@ def _source(filepath: str) -> dict:
 
 def _render(filepath: str, max_side: int) -> bytes:
     """JPEG bytes, upright, long side <= max_side (0: full resolution)."""
-    from PIL import Image, ImageFile
+    from PIL import Image
 
     src = _source(filepath)
-    ImageFile.LOAD_TRUNCATED_IMAGES = True  # damaged files still show what survived
-    try:
+    # damaged files still show what survived
+    with truncated_images_allowed():
         if src["kind"] == "sensor":
             import rawpy
 
@@ -159,8 +160,6 @@ def _render(filepath: str, max_side: int) -> bytes:
         buf = io.BytesIO()
         img.save(buf, "JPEG", quality=PREVIEW_FULL_QUALITY if not max_side else PREVIEW_QUALITY)
         return buf.getvalue()
-    finally:
-        ImageFile.LOAD_TRUNCATED_IMAGES = False
 
 
 def get_preview(filepath: str, full: bool) -> bytes:
