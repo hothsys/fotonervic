@@ -4,7 +4,6 @@ name: Build
 on:
   push:
     branches: [main]
-    tags: ["*"]
   workflow_dispatch:
 
 permissions:
@@ -18,6 +17,16 @@ jobs:
       artifact-path: |
         FotoNerveShatter.app
         FotoNerveShatter.command
+        app.conf
+        server.sh
+        app.py
+        backend
+        index.html
+        css
+        js
+        requirements.txt
+        LICENSE.md
+        RELEASE-README.md
       test-command: ".venv/bin/pip install pytest && .venv/bin/python -m pytest tests -q"
       build-command: "sh launcher/build-app.sh"
       runs-on: macos-latest
