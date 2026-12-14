@@ -3,7 +3,7 @@ name: ci-rerun
 # Re-runs a cancelled CI run once (a runner capacity problem ends as cancelled).
 on:
   workflow_run:
-    workflows: ["Lint"]
+    workflows: ["Lint", "Tests"]
     types: [completed]
 
 permissions:

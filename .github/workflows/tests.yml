@@ -1,0 +1,31 @@
+name: Tests
+# Runs the pytest suite on pull requests and pushes to main (#102). Before
+# this, the suite only ran inside Build, which triggers after merge, so a
+# change that broke the tests was caught only once main went red. Standalone
+# and read-only: no release jobs and no model download credentials. The
+# runner, Python version, and install steps mirror Build, where installing
+# requirements.txt is already proven.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -r requirements.txt pytest
+      - name: Run tests
+        run: .venv/bin/python -m pytest tests -q
