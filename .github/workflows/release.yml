@@ -1,0 +1,32 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  release:
+    uses: hothsys/.github/.github/workflows/reusable-release.yml@v2
+    with:
+      tag: ${{ github.ref_name }}
+      artifact-name: fotonervic-web
+      artifact-path: |
+        FotoNerveShatter.app
+        FotoNerveShatter.command
+        app.conf
+        server.sh
+        app.py
+        backend
+        index.html
+        css
+        js
+        requirements.txt
+        LICENSE.md
+        RELEASE-README.md
+      app-kind: zip
+      # A release must use the tested main artifact, not a rebuild on the tag.
+      build-command: ""
