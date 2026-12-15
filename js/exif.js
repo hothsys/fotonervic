@@ -270,6 +270,7 @@ function addExifCard(ev) {
           : '<div class="exif-card-no-exif">No EXIF</div>'
       }
       ${damaged ? `<div class="card-tags">${integrityTagHtml(ev)}</div>` : ""}
+      ${JPEG_EXTS.has(ev.ext) || ev.ext === ".png" ? `<button class="btn-outline metadata-report-btn" data-metadata-report="${escHtml(ev.filepath)}">Metadata report</button>` : ""}
     </div>
   `;
 
@@ -477,3 +478,9 @@ async function downloadExiftool() {
   } catch (e) {}
   refreshExiftoolStatus();
 }
+
+// Metadata report buttons on JPEG/PNG cards (js/metadata-report.js).
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-metadata-report]");
+  if (btn) showMetadataReport(btn.dataset.metadataReport);
+});

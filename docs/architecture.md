@@ -33,6 +33,7 @@ Modules import each other absolutely (`from backend.x import ...`).
 | `server.py` | `ScannerHandler` (a `SimpleHTTPRequestHandler`): static files from the project folder, everything under `/api/` handled explicitly. The JPEG repair path lives here (`_handle_repair_jpeg`) |
 | `integrity/` | One checker per format family (`jpeg.py`, `png.py`, `heic.py`, `raw.py`, `video.py`, `generic.py`), dispatched by extension in `check_image()`; `check_integrity()` wraps it for the scans that report integrity alongside other results |
 | `scan.py` | Scan Directory (`scan_directory_gen`) and the pre-scan media count (`count_media_gen`) |
+| `metadata_report.py` | Report-only metadata inspection for one JPEG/PNG (#111): metadata table, segment/chunk inventory, integrity result, what a later scrub would remove. Reads only, never writes |
 | `exif.py` | Metadata extraction (ExifTool when available, else the built-in reader), orientation, and the Exif Info scan (`exif_scan_gen`) |
 | `exiftool.py` | ExifTool: the app's own copy in the user's cache folder (downloaded at launch when missing or older than `EXIFTOOL_MIN_VERSION`, checksum-verified; another exiftool only until then), one stay-open process via PyExifTool, status, updates |
 | `thumbnails.py` | Card thumbnails with an in-memory LRU cache |
@@ -57,6 +58,7 @@ Plain global scripts (no build step, no ES modules), loaded in order by `index.h
 | `recovery.js` | Export Preview, Repair JPG, and Salvage Image actions |
 | `scan.js` | Scan Directory (SSE), results rendering, filtering, folder toggle, CSV export |
 | `exif.js` | Exif Info (SSE), lazy-loaded thumbnail card grid, CSV export |
+| `metadata-report.js` | Metadata report panel for one JPEG/PNG card (#111), report only |
 | `blur.js` | Blur Check (SSE), cards, threshold slider, AI model status and download, CSV export |
 | `lightbox.js` | Full-screen preview of image cards (plain JS, markup in `index.html`): steps through the visible cards, screen-size image with click-to-zoom to the full-resolution one, caption and Reveal button |
 | `mount.js` | Volume mount/unmount watcher |
@@ -79,6 +81,7 @@ Scan Directory, Exif Info, and Blur Check are generators that walk a directory, 
 | GET | `/api/blur-scan?dir=` | SSE: Blur Check scores per photo |
 | GET | `/api/count?dir=` | SSE: how many photos and videos a scan of the directory would process |
 | GET | `/api/integrity?path=` | Integrity check of one file |
+| GET | `/api/metadata-report?path=` | Report-only metadata inspection of one JPEG/PNG file; writes nothing |
 | GET | `/api/thumbnail?path=` | JPEG thumbnail, generated on demand and cached (LRU, 1000 entries) |
 | GET | `/api/preview?path=[&full=1]` | Lightbox: upright JPEG at screen size, or full resolution with `full=1` |
 | GET | `/api/export` | CSV of the last Scan Directory's issues |

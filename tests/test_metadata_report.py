@@ -1,0 +1,198 @@
+"""Tests for the report-only metadata inspection, fotonervic #111.
+
+Synthetic fixtures only, with fake GPS values (12.34, 45.5). Covers a JPEG
+and a PNG carrying metadata, corrupted input, unsupported formats, and the
+read-only guarantee: the original bytes are unchanged and no file is
+created anywhere in the folder.
+
+Run from the repo root: python3 -m unittest discover -s tests -v
+"""
+
+import hashlib
+import http.client
+import json
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from urllib.parse import quote
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from PIL import Image
+from PIL.PngImagePlugin import PngInfo
+from PIL.TiffImagePlugin import IFDRational
+
+from backend import server
+from backend.metadata_report import inspect_metadata
+from backend.server import AppServer, ScannerHandler
+
+
+def _fake_exif():
+    exif = Image.Exif()
+    exif[271] = "FakeMake"
+    exif[272] = "FakeModel"
+    exif[274] = 6  # orientation: stored pixels are rotated 90 degrees
+    exif[0x8769] = {34855: 200, 36867: "2024:01:02 03:04:05"}
+    exif[0x8825] = {
+        1: "N",
+        2: (IFDRational(12, 1), IFDRational(20, 1), IFDRational(24, 1)),  # 12.34
+        3: "E",
+        4: (IFDRational(45, 1), IFDRational(30, 1), IFDRational(0, 1)),  # 45.5
+    }
+    return exif
+
+
+class MetadataReportTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    def _jpeg(self, name="photo.jpg"):
+        path = self.dir / name
+        Image.new("RGB", (32, 24), color="red").save(path, "JPEG", exif=_fake_exif())
+        return path
+
+    def _png(self, name="photo.png"):
+        path = self.dir / name
+        info = PngInfo()
+        info.add_text("Author", "Fake Person")
+        Image.new("RGB", (32, 24), color="blue").save(path, "PNG", pnginfo=info, exif=_fake_exif())
+        return path
+
+    def test_jpeg_report_shows_metadata_and_integrity(self):
+        report = inspect_metadata(str(self._jpeg()))
+        self.assertEqual(report["format"], "JPEG")
+        self.assertEqual(report["integrity"], "ok")
+        self.assertTrue(report["export_ready"])
+        self.assertTrue(report["read_only"])
+        self.assertTrue(report["has_gps"])
+        fields = {row["field"]: row for row in report["fields"]}
+        self.assertEqual(fields["Location (GPS)"]["value"], "12.34, 45.5")
+        self.assertTrue(fields["Location (GPS)"]["removable"])
+        self.assertEqual(fields["Camera make"]["value"], "FakeMake")
+        self.assertEqual(fields["ISO"]["value"], 200)
+        # Orientation is display data, not personal data: kept, not removed.
+        self.assertEqual(fields["Orientation"]["value"], 6)
+        self.assertFalse(fields["Orientation"]["removable"])
+        app1 = [c for c in report["containers"] if c["name"] == "APP1"]
+        self.assertEqual(len(app1), 1)
+        self.assertTrue(app1[0]["removable"])
+        self.assertTrue(any("APP1" in item for item in report["would_remove"]))
+        self.assertTrue(any("anonymous" in limit for limit in report["limits"]))
+
+    def test_png_report_shows_text_and_exif_chunks(self):
+        report = inspect_metadata(str(self._png()))
+        self.assertEqual(report["format"], "PNG")
+        self.assertEqual(report["integrity"], "ok")
+        self.assertTrue(report["has_gps"])
+        by_name = {}
+        for chunk in report["containers"]:
+            by_name.setdefault(chunk["name"], []).append(chunk)
+        self.assertTrue(by_name["eXIf"][0]["removable"])
+        self.assertTrue(by_name["tEXt"][0]["removable"])
+        self.assertEqual(by_name["tEXt"][0]["detail"], "Author: Fake Person")
+        self.assertFalse(by_name["IHDR"][0]["removable"])
+        self.assertNotIn("IDAT", by_name)  # image data is not metadata
+
+    def test_clean_photo_reports_nothing_to_remove(self):
+        path = self.dir / "clean.jpg"
+        Image.new("RGB", (32, 24), color="green").save(path, "JPEG")
+        report = inspect_metadata(str(path))
+        self.assertEqual(report["integrity"], "ok")
+        self.assertFalse(report["has_gps"])
+        self.assertEqual(report["would_remove"], [])
+
+    def test_corrupted_input_is_not_export_ready(self):
+        path = self.dir / "broken.jpg"
+        path.write_bytes(b"not a jpeg at all " * 100)
+        report = inspect_metadata(str(path))
+        self.assertNotEqual(report["integrity"], "ok")
+        self.assertFalse(report["export_ready"])
+
+    def test_truncated_png_is_not_export_ready(self):
+        path = self._png("cut.png")
+        data = path.read_bytes()
+        path.write_bytes(data[: len(data) // 2])
+        report = inspect_metadata(str(path))
+        self.assertNotEqual(report["integrity"], "ok")
+        self.assertFalse(report["export_ready"])
+
+    def test_unsupported_format_and_missing_file(self):
+        path = self.dir / "photo.gif"
+        Image.new("RGB", (8, 8)).save(path, "GIF")
+        with self.assertRaises(ValueError):
+            inspect_metadata(str(path))
+        with self.assertRaises(FileNotFoundError):
+            inspect_metadata(str(self.dir / "missing.jpg"))
+
+    def test_inspection_writes_nothing_and_leaves_original_unchanged(self):
+        for path in (self._jpeg(), self._png()):
+            before = hashlib.sha256(path.read_bytes()).hexdigest()
+            listing_before = sorted(p.name for p in self.dir.iterdir())
+            inspect_metadata(str(path))
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), before)
+            self.assertEqual(sorted(p.name for p in self.dir.iterdir()), listing_before)
+
+
+class MetadataReportRouteTest(unittest.TestCase):
+    """GET /api/metadata-report behind the scanned-folder guard."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = AppServer(("127.0.0.1", 0), ScannerHandler)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def request(self, method, path, payload=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            headers = {"Host": f"localhost:{self.port}"}
+            body = json.dumps(payload).encode() if payload is not None else None
+            conn.request(method, path, body=body, headers=headers)
+            resp = conn.getresponse()
+            return resp.status, resp.read()
+        finally:
+            conn.close()
+
+    def test_route_reports_and_guards(self):
+        server.SCANNED_ROOTS.clear()
+        self.addCleanup(server.SCANNED_ROOTS.clear)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            photo = root / "photo.jpg"
+            Image.new("RGB", (32, 24), color="red").save(photo, "JPEG", exif=_fake_exif())
+            status, _ = self.request("POST", "/api/register-root", {"dir": str(root)})
+            self.assertEqual(status, 200)
+
+            status, body = self.request("GET", f"/api/metadata-report?path={quote(str(photo))}")
+            self.assertEqual(status, 200)
+            report = json.loads(body)
+            self.assertEqual(report["integrity"], "ok")
+            self.assertTrue(report["has_gps"])
+
+            status, _ = self.request("GET", "/api/metadata-report?path=/etc/hosts")
+            self.assertEqual(status, 400)  # outside the scanned folders
+
+            gif = root / "photo.gif"
+            Image.new("RGB", (8, 8)).save(gif, "GIF")
+            status, body = self.request("GET", f"/api/metadata-report?path={quote(str(gif))}")
+            self.assertEqual(status, 400)
+            self.assertIn("JPEG and PNG", json.loads(body)["error"])
+
+            status, _ = self.request(
+                "GET", f"/api/metadata-report?path={quote(str(root / 'missing.jpg'))}"
+            )
+            self.assertEqual(status, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

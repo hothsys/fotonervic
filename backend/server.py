@@ -33,6 +33,7 @@ from backend.metadata_export import (
     scrub_snapshot,
     write_new_copy,
 )
+from backend.metadata_report import inspect_metadata
 from backend.preview import clear_preview_cache, get_preview
 from backend.repair import salvage_jpeg
 from backend.scan import count_media_gen, count_state, scan_directory_gen, scan_state
@@ -257,6 +258,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
                 self._handle_count()
             elif path == "/api/integrity":
                 self._handle_integrity()
+            elif path == "/api/metadata-report":
+                self._handle_metadata_report()
             elif path == "/api/quality-model":
                 self._send_json(quality_model_status())
             elif path == "/api/exiftool":
@@ -491,6 +494,19 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         if not filepath or not os.path.isfile(filepath):
             return self._send_json({"error": "File not found"}, 404)
         self._send_json({"path": filepath, **check_integrity(filepath)})
+
+    def _handle_metadata_report(self):
+        """Report-only metadata inspection for one JPEG/PNG file (#111):
+        GET /api/metadata-report?path=... Reads the file, writes nothing."""
+        filepath = self._query_params().get("path", [""])[0].strip()
+        if filepath and not _is_under_scanned_root(filepath):
+            return self._send_json({"error": "Path is outside the scanned folders"}, 400)
+        if not filepath or not os.path.isfile(filepath):
+            return self._send_json({"error": "File not found"}, 404)
+        try:
+            self._send_json(inspect_metadata(filepath))
+        except ValueError as e:
+            self._send_json({"error": str(e)}, 400)
 
     def _handle_count(self):
         root_dir = self._query_params().get("dir", [""])[0].strip()

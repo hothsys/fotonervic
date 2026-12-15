@@ -1599,4 +1599,50 @@ a.issue-filename:hover {
 }
 #metadata-export-status:empty {
   display: none;
+/* ── Metadata report (#111) ── */
+.metadata-report {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface2);
+  padding: 12px 16px;
+  margin: 8px 0 14px;
+  font-size: 12px;
+  color: var(--text2);
+}
+.metadata-report-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.metadata-report-head h3 {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text);
+}
+.metadata-report-note {
+  margin: 6px 0;
+  line-height: 1.5;
+}
+.metadata-report-table {
+  border-collapse: collapse;
+  margin: 8px 0;
+  width: 100%;
+  max-width: 900px;
+}
+.metadata-report-table th,
+.metadata-report-table td {
+  border: 1px solid var(--border);
+  padding: 4px 8px;
+  text-align: left;
+  font-size: 11px;
+}
+.metadata-report-list {
+  margin: 2px 0 8px;
+  padding-left: 18px;
+  line-height: 1.5;
+}
+.metadata-report-btn {
+  margin-top: 6px;
+  align-self: flex-start;
 }
