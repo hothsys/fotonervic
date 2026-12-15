@@ -1560,3 +1560,43 @@ a.issue-filename:hover {
 .mount-status.mounted .dot {
   background: var(--green);
 }
+
+/* Local photo copy export. */
+.metadata-export-card {
+  margin-bottom: 28px;
+  padding: 16px 24px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  scroll-margin-top: 72px;
+}
+.metadata-export-card summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+#metadata-export-form {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  padding-top: 14px;
+  max-width: 76ch;
+  overflow-wrap: anywhere;
+}
+.metadata-export-field {
+  display: grid;
+  gap: 6px;
+  max-width: 100%;
+}
+.metadata-export-field input {
+  max-width: 100%;
+  font: inherit;
+}
+.metadata-export-folder-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+#metadata-export-status:empty {
+  display: none;
+}

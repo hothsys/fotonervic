@@ -9,19 +9,30 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from backend.blur.quality_model import quality_model_status, start_quality_model_download
+from backend.blur.quality_model import (
+    quality_model_status,
+    start_quality_model_download,
+)
 from backend.blur.scan import blur_scan_gen, blur_state
 from backend.config import APP_DIR, APP_NAME, APP_TITLE
 from backend.exif import exif_scan_gen, exif_state
 from backend.exiftool import exiftool_status, start_exiftool_download
+from backend.export_destination import ExportDestinations
 from backend.formats import JPEG_EXTS, RAW_EXTS
 from backend.integrity import check_integrity
 from backend.jobs import _cancel_job, _finish_job, _start_job
+from backend.metadata_export import (
+    MAX_EXPORT_BYTES,
+    UnsafeExport,
+    scrub_snapshot,
+    write_new_copy,
+)
 from backend.preview import clear_preview_cache, get_preview
 from backend.repair import salvage_jpeg
 from backend.scan import count_media_gen, count_state, scan_directory_gen, scan_state
@@ -66,6 +77,8 @@ def _is_under_scanned_root(path):
 # Cap on JSON request bodies, in bytes. A larger Content-Length claim is
 # refused with 413 instead of being read.
 MAX_JSON_BODY = 1_048_576
+_EXPORT_DESTINATIONS = ExportDestinations()
+_EXPORT_LOCK = threading.Lock()
 
 # ─── HTTP server ──────────────────────────────────────────────────────────────
 
@@ -100,6 +113,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         # no-cache still allows cheap 304 revalidation.
         if not self.path.startswith("/api/"):
             self.send_header("Cache-Control", "no-cache")
+        elif self._route_path() in ("/api/browse", "/api/metadata-export"):
+            self.send_header("Cache-Control", "no-store")
         super().end_headers()
         self._headers_sent = True
 
@@ -285,6 +300,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
                 self._handle_extract_preview()
             elif path == "/api/repair-jpeg":
                 self._handle_repair_jpeg()
+            elif path == "/api/metadata-export":
+                self._handle_metadata_export()
             elif path == "/api/salvage-image":
                 self._handle_salvage_image()
             elif path == "/api/register-root":
@@ -584,12 +601,78 @@ class ScannerHandler(SimpleHTTPRequestHandler):
             dirs = []
 
         parent = str(target.parent) if target != target.parent else None
+        result = {"current": str(target), "parent": parent, "dirs": dirs}
+        if self.headers.get("X-Fotonervic-Export-Browse") == "1":
+            try:
+                result["export_selection"] = _EXPORT_DESTINATIONS.remember(str(target))
+            except (OSError, UnsafeExport):
+                result["export_selection"] = None
+        self._send_json(result)
+
+    def _handle_metadata_export(self):
+        """Read a browser-selected File, never a caller-supplied source path."""
+        self.close_connection = True
+        origin = (self.headers.get("Origin") or "").lower()
+        host = (self.headers.get("Host") or "").lower()
+        if origin != f"http://{host}":
+            return self._send_json({"error": "Export requires the local app page."}, 403)
+        if self.headers.get_content_type() != "application/octet-stream":
+            return self._send_json({"error": "Choose one JPEG or PNG photo."}, 415)
+        if urlparse(self.path).query:
+            return self._send_json({"error": "The app chooses a fresh filename for the copy."}, 400)
+        fields = self.headers.get_all("Content-Length") or []
+        if (
+            self.headers.get("Transfer-Encoding")
+            or len(fields) != 1
+            or not fields[0].isascii()
+            or not fields[0].isdecimal()
+        ):
+            return self._send_json({"error": "A valid photo size is required."}, 400)
+        try:
+            size = int(fields[0])
+        except ValueError:
+            return self._send_json({"error": "A valid photo size is required."}, 400)
+        if not 0 < size <= MAX_EXPORT_BYTES:
+            return self._send_json({"error": "Choose a photo up to 64 MiB."}, 413)
+        if not _EXPORT_LOCK.acquire(blocking=False):
+            return self._send_json(
+                {"error": "Another export is running. Try again when it finishes."}, 409
+            )
+        try:
+            selection = self.headers.get("X-Fotonervic-Destination", "")
+            with _EXPORT_DESTINATIONS.claim(selection) as dest:
+                old_timeout = self.connection.gettimeout()
+                try:
+                    self.connection.settimeout(20)
+                    data = self.rfile.read(size)
+                finally:
+                    self.connection.settimeout(old_timeout)
+                if len(data) != size:
+                    return self._send_json({"error": "The photo upload did not finish."}, 400)
+                result = scrub_snapshot(data)
+                name = write_new_copy(dest, result)
+        except TimeoutError:
+            return self._send_json({"error": "The photo upload timed out."}, 408)
+        except FileExistsError:
+            return self._send_json(
+                {"error": "The generated name already exists. Choose the folder again and retry."},
+                409,
+            )
+        except UnsafeExport as exc:
+            return self._send_json({"error": str(exc)}, 422)
+        except OSError:
+            return self._send_json(
+                {"error": "Could not safely write a new file in that folder."}, 422
+            )
+        finally:
+            _EXPORT_LOCK.release()
         self._send_json(
             {
-                "current": str(target),
-                "parent": parent,
-                "dirs": dirs,
-            }
+                "filename": name,
+                "format": result.format,
+                "image_data_reencoded": result.image_data_reencoded,
+            },
+            201,
         )
 
     def _handle_reveal(self):
