@@ -13,11 +13,17 @@ including that no EXIF thumbnail or GPS data remains.
 """
 
 import io
-from pathlib import Path
+import os
+import stat
+from pathlib import Path, PurePosixPath
 
-from backend.exif import extract_exif
+from backend.exif import _extract_pillow_exif
 from backend.formats import JPEG_EXTS, PNG_EXTS
-from backend.integrity import check_integrity
+from backend.pilflag import flag_lock
+
+# The whole report comes from one in-memory snapshot, so its size is capped.
+# A larger file fails closed instead of being reopened by path-based readers.
+MAX_REPORT_BYTES = 256 * 1024 * 1024
 
 # What the report does not cover. Stated in every report so the result is
 # never read as a claim that a scrubbed copy would be anonymous.
@@ -27,6 +33,8 @@ LIMITS = [
     "cover the filename, extended attributes, or filesystem timestamps.",
     "Metadata outside the supported embedded segments listed here is not "
     "inventoried, so a scrubbed copy must not be described as anonymous.",
+    "Fields come from the built-in reader on one checked snapshot. "
+    "Readers that would reopen the file by name are not used.",
     "How a scrub export handles orientation is undecided: keeping the "
     "orientation value and baking it into the pixels are different "
     "guarantees, and this report does not settle that policy.",
@@ -161,58 +169,232 @@ def _png_chunks(data: bytes) -> list:
     return chunks
 
 
-def _orientation_and_thumbnail(data: bytes):
-    """(EXIF orientation, embedded thumbnail present) read with Pillow
-    from the file bytes the caller already read. Orientation is reported
-    as a value only: how a scrub export handles it is undecided. Best
-    effort: (None, False) on error."""
+def _open_directory_chain(parts) -> int:
+    """Open an absolute directory path component by component, never
+    following a link. Returns the final directory descriptor."""
+    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+        raise ValueError("Checked metadata report is not available on this system")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    if hasattr(os, "O_CLOEXEC"):
+        flags |= os.O_CLOEXEC
+    fd = os.open("/", flags)
+    try:
+        for part in parts:
+            if part in ("", ".", "..") or "/" in part or "\x00" in part:
+                raise ValueError("Path is outside the scanned folders")
+            next_fd = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _read_checked_snapshot(filepath: str, allowed_roots) -> tuple[str, bytes]:
+    """Single checked read of a regular JPEG/PNG under a scanned root.
+
+    The requested name is resolved only to choose the scanned root and the
+    relative components. The file itself is then reached by opening each
+    directory component relative to the previous descriptor with
+    O_NOFOLLOW, and the final component the same way, so a symlink, a
+    directory, a FIFO, or another non-regular file fails closed. The
+    returned bytes are the immutable snapshot every report field uses;
+    nothing downstream reopens the name.
+    """
+    ext = Path(filepath).suffix.lower()
+    if ext not in JPEG_EXTS and ext not in PNG_EXTS:
+        raise ValueError("Metadata report supports JPEG and PNG only")
+    if not os.path.isabs(filepath):
+        raise ValueError("Path is outside the scanned folders")
+    # Resolve only the parent: resolving the final component would hide a
+    # symlink there, and the checked open below must reject it.
+    parent = Path(os.path.realpath(os.path.dirname(filepath)))
+    name = os.path.basename(filepath)
+    if name in ("", ".", ".."):
+        raise ValueError("Metadata report supports JPEG and PNG only")
+    roots = sorted(
+        {Path(os.path.realpath(root)) for root in allowed_roots},
+        key=lambda root: len(root.parts),
+        reverse=True,
+    )
+    for root in roots:
+        if parent == root or parent.is_relative_to(root):
+            break
+    else:
+        raise ValueError("Path is outside the scanned folders")
+    resolved = parent / name
+    relative_dirs = parent.relative_to(root).parts
+
+    dir_fd = _open_directory_chain(PurePosixPath(str(root)).parts[1:] + relative_dirs)
+    try:
+        flags = os.O_RDONLY | os.O_NOFOLLOW
+        if hasattr(os, "O_CLOEXEC"):
+            flags |= os.O_CLOEXEC
+        if hasattr(os, "O_NONBLOCK"):
+            flags |= os.O_NONBLOCK
+        try:
+            fd = os.open(name, flags, dir_fd=dir_fd)
+        except FileNotFoundError:
+            raise
+        except OSError as exc:
+            raise ValueError("Metadata report supports regular JPEG and PNG files only") from exc
+    finally:
+        os.close(dir_fd)
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError("Metadata report supports regular JPEG and PNG files only")
+        if before.st_size > MAX_REPORT_BYTES:
+            raise ValueError("Photo is too large for a metadata report")
+        chunks = []
+        remaining = before.st_size + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(1024 * 1024, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+        after = os.fstat(fd)
+        identity = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+        if len(data) != before.st_size or any(
+            getattr(before, name) != getattr(after, name) for name in identity
+        ):
+            raise ValueError("Photo changed while it was being read; try again")
+        return str(resolved), data
+    finally:
+        os.close(fd)
+
+
+def _snapshot_fields(data: bytes, is_jpeg: bool):
+    """(fields, orientation, thumbnail) from the snapshot bytes only.
+
+    The built-in Pillow reader works on BytesIO. ExifTool and the other
+    path-based readers are deliberately not used: they would reopen the
+    name and could read a different file than the checked snapshot.
+    """
+    fields = {"has_exif": False, "width": None, "height": None}
+    orientation = None
+    thumbnail = False
     try:
         from PIL import Image
 
         with Image.open(io.BytesIO(data)) as img:
+            if img.format != ("JPEG" if is_jpeg else "PNG"):
+                return fields, orientation, thumbnail
+            fields.update(_extract_pillow_exif(img))
+            width, height = img.size
             exif = img.getexif()
             orientation = exif.get(0x0112)
+            if orientation in (5, 6, 7, 8):
+                width, height = height, width
+            fields["width"], fields["height"] = width, height
             try:
                 ifd1 = exif.get_ifd(1)  # IFD1 holds the embedded thumbnail
             except Exception:
                 ifd1 = {}
             thumbnail = bool(ifd1.get(513) and ifd1.get(514))
-            return orientation, thumbnail
     except Exception:
-        return None, False
+        return {"has_exif": False, "width": None, "height": None}, None, False
+    return fields, orientation, thumbnail
 
 
-def inspect_metadata(filepath: str, data: bytes, allowed_roots) -> dict:
+def _snapshot_integrity(data: bytes, is_jpeg: bool) -> dict:
+    """Integrity result for the snapshot bytes, mirroring the JPEG/PNG
+    checks without reopening the file by name."""
+    if not data:
+        return {"integrity": "empty", "integrity_reason": "File is empty (0 bytes)"}
+    if is_jpeg:
+        if len(data) < 4:
+            return {
+                "integrity": "corrupt",
+                "integrity_reason": f"File too small to be valid JPEG ({len(data)} bytes)",
+            }
+        if data[:2] != b"\xff\xd8":
+            return {
+                "integrity": "corrupt",
+                "integrity_reason": "Missing JPEG SOI marker; not a valid JPEG file",
+            }
+        has_exif = b"Exif\x00\x00" in data[2:2050]
+        has_sos = b"\xff\xda" in data[:65536]
+        if has_exif and not has_sos:
+            return {
+                "integrity": "exif_only",
+                "integrity_reason": "File contains EXIF/metadata but no image scan data, so "
+                "image content was not recovered",
+            }
+        if not has_sos:
+            return {
+                "integrity": "partial",
+                "integrity_reason": "No image scan data (SOS marker) found; image may be a bare header",
+            }
+    else:
+        if len(data) < 8:
+            return {
+                "integrity": "corrupt",
+                "integrity_reason": f"File too small to be valid PNG ({len(data)} bytes)",
+            }
+        if data[:8] != b"\x89PNG\r\n\x1a\n":
+            return {"integrity": "corrupt", "integrity_reason": "Invalid PNG signature bytes"}
+        if data[12:16] != b"IHDR":
+            return {
+                "integrity": "corrupt",
+                "integrity_reason": f"First PNG chunk is not IHDR (got {data[12:16]!r})",
+            }
+        if b"IEND" not in data[-20:]:
+            return {
+                "integrity": "partial",
+                "integrity_reason": "Missing PNG IEND chunk, so the file is truncated "
+                "(image data incomplete)",
+            }
+    # Full Pillow decode of the same snapshot is the definitive test. The
+    # shared lock keeps a concurrent truncated-images section from turning
+    # this strict decode lenient.
+    try:
+        from PIL import Image, ImageFile
+
+        with flag_lock:
+            if ImageFile.LOAD_TRUNCATED_IMAGES:
+                return {
+                    "integrity": "error",
+                    "integrity_reason": "A strict image check is unavailable",
+                }
+            with Image.open(io.BytesIO(data)) as img:
+                if img.format != ("JPEG" if is_jpeg else "PNG"):
+                    return {
+                        "integrity": "corrupt",
+                        "integrity_reason": "Image format does not match its file extension",
+                    }
+                img.load()
+        return {"integrity": "ok", "integrity_reason": None}
+    except Exception as e:
+        err = str(e)
+        if (
+            "truncated" in err.lower()
+            or "incomplete" in err.lower()
+            or (not is_jpeg and "decompression" in err.lower())
+        ):
+            label = "Image data is truncated" if is_jpeg else "PNG data truncated or corrupt"
+            return {"integrity": "partial", "integrity_reason": f"{label}: {err}"}
+        return {"integrity": "corrupt", "integrity_reason": f"Decode error: {err}"}
+
+
+def inspect_metadata(filepath: str, allowed_roots) -> dict:
     """Read-only metadata report for one JPEG or PNG file.
 
-    data is the file's bytes, read by the caller. Raises ValueError for
-    other formats and for a path outside allowed_roots. The path is
-    resolved and checked against allowed_roots here, at the boundary
-    where it is handed to the existing metadata and integrity readers,
-    so a symlink or ".." cannot step outside a scanned folder even if a
-    caller forgets its own guard. A corrupted file still gets a report:
-    its integrity result says so, export_ready is False, and a later
-    export must produce no output for it. This function never writes to
-    the source or anywhere else.
+    One checked read (see _read_checked_snapshot) produces an immutable
+    snapshot; containers, fields, orientation, thumbnail, and integrity
+    all come from those same bytes, and no reader reopens the name. A
+    corrupted file still gets a report: its integrity result says so,
+    export_ready is False, and a later export must produce no output for
+    it. This function never writes to the source or anywhere else.
     """
-    ext = Path(filepath).suffix.lower()
-    if ext not in JPEG_EXTS and ext not in PNG_EXTS:
-        raise ValueError("Metadata report supports JPEG and PNG only")
-    resolved = Path(filepath).resolve()
-    for root in allowed_roots:
-        if resolved.is_relative_to(Path(root).resolve()):
-            break
-    else:
-        raise ValueError("Path is outside the scanned folders")
-    filepath = str(resolved)
-
-    is_jpeg = ext in JPEG_EXTS
+    filepath, data = _read_checked_snapshot(filepath, allowed_roots)
+    is_jpeg = Path(filepath).suffix.lower() in JPEG_EXTS
     containers = _jpeg_segments(data) if is_jpeg else _png_chunks(data)
-    # filepath was resolved and checked against allowed_roots above, at
-    # this boundary; tests cover outside, symlink, and ".." rejection.
-    fields = extract_exif(filepath)  # codeql[py/path-injection]
-    integrity = check_integrity(filepath)  # codeql[py/path-injection]
-    orientation, thumbnail = _orientation_and_thumbnail(data)
+    fields, orientation, thumbnail = _snapshot_fields(data, is_jpeg)
+    integrity = _snapshot_integrity(data, is_jpeg)
 
     table = []
     if fields.get("gps_lat") is not None and fields.get("gps_lng") is not None:
@@ -270,7 +452,7 @@ def inspect_metadata(filepath: str, data: bytes, allowed_roots) -> dict:
         # Only a file that passed the integrity check may be exported by a
         # later slice. Corrupted or uncertain input produces no output.
         "export_ready": integrity["integrity"] == "ok",
-        "metadata_source": fields.get("metadata_source"),
+        "metadata_source": "built-in" if fields.get("has_exif") else None,
         "has_exif": bool(fields.get("has_exif")),
         "has_gps": fields.get("gps_lat") is not None,
         "has_embedded_thumbnail": thumbnail,

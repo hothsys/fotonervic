@@ -45,11 +45,10 @@ def _fake_exif():
 
 
 def inspect_metadata(path, allowed_roots=None):
-    """Test wrapper: read the fixture bytes and default the allowed
-    roots to the fixture's folder."""
+    """Test wrapper: default the allowed roots to the fixture's folder."""
     if allowed_roots is None:
         allowed_roots = [str(Path(path).parent)]
-    return _inspect_metadata(path, Path(path).read_bytes(), allowed_roots)
+    return _inspect_metadata(path, allowed_roots)
 
 
 class MetadataReportTest(unittest.TestCase):
@@ -156,6 +155,24 @@ class MetadataReportTest(unittest.TestCase):
             inspect_metadata(str(link), allowed_roots=[str(inside)])
         with self.assertRaises(ValueError):
             inspect_metadata(str(inside / ".." / "outside.jpg"), allowed_roots=[str(inside)])
+
+    def test_checked_read_fails_closed_for_link_and_non_regular(self):
+        photo = self._jpeg()
+        link = self.dir / "link-inside.jpg"
+        link.symlink_to(photo)
+        with self.assertRaises(ValueError):
+            inspect_metadata(str(link))
+        folder = self.dir / "folder.jpg"
+        folder.mkdir()
+        with self.assertRaises(ValueError):
+            inspect_metadata(str(folder))
+        # A hard link is the same regular file, so it reports normally.
+        hard = self.dir / "hard.jpg"
+        hard.hardlink_to(photo)
+        self.assertEqual(inspect_metadata(str(hard))["integrity"], "ok")
+        # Fields come from the snapshot built-in reader, never a reader
+        # that reopens the name.
+        self.assertEqual(inspect_metadata(str(photo))["metadata_source"], "built-in")
 
     def test_inspection_writes_nothing_and_leaves_original_unchanged(self):
         for path in (self._jpeg(), self._png()):

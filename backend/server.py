@@ -504,16 +504,15 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         if not filepath:
             return self._send_json({"error": "File not found"}, 404)
         try:
-            # Guarded above by _is_under_scanned_root, and inspect_metadata
-            # rechecks the resolved path against the same roots.
-            with open(filepath, "rb") as f:  # codeql[py/path-injection]
-                data = f.read()
-        except OSError:
-            return self._send_json({"error": "File not found"}, 404)
-        try:
-            self._send_json(inspect_metadata(filepath, data, SCANNED_ROOTS))
+            # inspect_metadata does the single checked read under the
+            # scanned roots; every report field uses that snapshot.
+            self._send_json(inspect_metadata(filepath, SCANNED_ROOTS))
+        except FileNotFoundError:
+            self._send_json({"error": "File not found"}, 404)
         except ValueError as e:
             self._send_json({"error": str(e)}, 400)
+        except OSError:
+            self._send_json({"error": "File not found"}, 404)
 
     def _handle_count(self):
         root_dir = self._query_params().get("dir", [""])[0].strip()
