@@ -12,6 +12,7 @@ uncertain input produces no output; the copy is verified by reading it back,
 including that no EXIF thumbnail or GPS data remains.
 """
 
+import io
 from pathlib import Path
 
 from backend.exif import extract_exif
@@ -160,14 +161,15 @@ def _png_chunks(data: bytes) -> list:
     return chunks
 
 
-def _orientation_and_thumbnail(filepath: str):
-    """(EXIF orientation, embedded thumbnail present) read with Pillow.
-    Orientation is reported as a value only: how a scrub export handles
-    it is undecided. Best effort: (None, False) on error."""
+def _orientation_and_thumbnail(data: bytes):
+    """(EXIF orientation, embedded thumbnail present) read with Pillow
+    from the file bytes the caller already read. Orientation is reported
+    as a value only: how a scrub export handles it is undecided. Best
+    effort: (None, False) on error."""
     try:
         from PIL import Image
 
-        with Image.open(filepath) as img:
+        with Image.open(io.BytesIO(data)) as img:
             exif = img.getexif()
             orientation = exif.get(0x0112)
             try:
@@ -180,17 +182,18 @@ def _orientation_and_thumbnail(filepath: str):
         return None, False
 
 
-def inspect_metadata(filepath: str, allowed_roots) -> dict:
+def inspect_metadata(filepath: str, data: bytes, allowed_roots) -> dict:
     """Read-only metadata report for one JPEG or PNG file.
 
-    Raises ValueError for other formats and for a path outside
-    allowed_roots, and FileNotFoundError for a missing file. The path is
-    resolved and checked against allowed_roots here, at the file-open
-    boundary, so a symlink or ".." cannot step outside a scanned folder
-    even if a caller forgets its own guard. A corrupted file still gets a
-    report: its integrity result says so, export_ready is False, and a
-    later export must produce no output for it. This function never
-    writes to the source or anywhere else.
+    data is the file's bytes, read by the caller. Raises ValueError for
+    other formats and for a path outside allowed_roots. The path is
+    resolved and checked against allowed_roots here, at the boundary
+    where it is handed to the existing metadata and integrity readers,
+    so a symlink or ".." cannot step outside a scanned folder even if a
+    caller forgets its own guard. A corrupted file still gets a report:
+    its integrity result says so, export_ready is False, and a later
+    export must produce no output for it. This function never writes to
+    the source or anywhere else.
     """
     ext = Path(filepath).suffix.lower()
     if ext not in JPEG_EXTS and ext not in PNG_EXTS:
@@ -201,18 +204,13 @@ def inspect_metadata(filepath: str, allowed_roots) -> dict:
             break
     else:
         raise ValueError("Path is outside the scanned folders")
-    if not resolved.is_file():
-        raise FileNotFoundError(filepath)
     filepath = str(resolved)
-
-    with open(filepath, "rb") as f:
-        data = f.read()
 
     is_jpeg = ext in JPEG_EXTS
     containers = _jpeg_segments(data) if is_jpeg else _png_chunks(data)
     fields = extract_exif(filepath)
     integrity = check_integrity(filepath)
-    orientation, thumbnail = _orientation_and_thumbnail(filepath)
+    orientation, thumbnail = _orientation_and_thumbnail(data)
 
     table = []
     if fields.get("gps_lat") is not None and fields.get("gps_lng") is not None:

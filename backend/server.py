@@ -501,10 +501,15 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         filepath = self._query_params().get("path", [""])[0].strip()
         if filepath and not _is_under_scanned_root(filepath):
             return self._send_json({"error": "Path is outside the scanned folders"}, 400)
-        if not filepath or not os.path.isfile(filepath):
+        if not filepath:
             return self._send_json({"error": "File not found"}, 404)
         try:
-            self._send_json(inspect_metadata(filepath, allowed_roots=SCANNED_ROOTS))
+            with open(filepath, "rb") as f:
+                data = f.read()
+        except OSError:
+            return self._send_json({"error": "File not found"}, 404)
+        try:
+            self._send_json(inspect_metadata(filepath, data, SCANNED_ROOTS))
         except ValueError as e:
             self._send_json({"error": str(e)}, 400)
 

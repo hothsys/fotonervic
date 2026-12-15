@@ -45,10 +45,11 @@ def _fake_exif():
 
 
 def inspect_metadata(path, allowed_roots=None):
-    """Test wrapper: default the allowed roots to the fixture's folder."""
+    """Test wrapper: read the fixture bytes and default the allowed
+    roots to the fixture's folder."""
     if allowed_roots is None:
         allowed_roots = [str(Path(path).parent)]
-    return _inspect_metadata(path, allowed_roots)
+    return _inspect_metadata(path, Path(path).read_bytes(), allowed_roots)
 
 
 class MetadataReportTest(unittest.TestCase):
@@ -135,8 +136,8 @@ class MetadataReportTest(unittest.TestCase):
         Image.new("RGB", (8, 8)).save(path, "GIF")
         with self.assertRaises(ValueError):
             inspect_metadata(str(path))
-        with self.assertRaises(FileNotFoundError):
-            inspect_metadata(str(self.dir / "missing.jpg"))
+        # Missing files are the route's 404 (covered below); the report
+        # itself works from bytes the caller read.
 
     def test_allowed_roots_rejects_outside_and_symlink_escape(self):
         inside = self.dir / "scanned"
