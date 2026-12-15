@@ -81,7 +81,7 @@ Scan Directory, Exif Info, and Blur Check are generators that walk a directory, 
 | GET | `/api/blur-scan?dir=` | SSE: Blur Check scores per photo |
 | GET | `/api/count?dir=` | SSE: how many photos and videos a scan of the directory would process |
 | GET | `/api/integrity?path=` | Integrity check of one file |
-| GET | `/api/metadata-report?token=` | Report-only metadata inspection of one JPEG/PNG file; writes nothing |
+| GET | `/api/metadata-report` | Report-only metadata inspection of one JPEG/PNG file, scan-issued token in the `X-Fotonervic-Report` header; writes nothing |
 | GET | `/api/thumbnail?path=` | JPEG thumbnail, generated on demand and cached (LRU, 1000 entries) |
 | GET | `/api/preview?path=[&full=1]` | Lightbox: upright JPEG at screen size, or full resolution with `full=1` |
 | GET | `/api/export` | CSV of the last Scan Directory's issues |

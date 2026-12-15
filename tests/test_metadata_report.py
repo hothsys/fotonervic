@@ -14,8 +14,10 @@ import json
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -24,7 +26,8 @@ from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 from PIL.TiffImagePlugin import IFDRational
 
-from backend import server
+from backend import metadata_report, server
+from backend.metadata_report import ReportSelections
 from backend.metadata_report import inspect_metadata as _inspect_metadata
 from backend.server import AppServer, ScannerHandler
 
@@ -198,10 +201,10 @@ class MetadataReportRouteTest(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
 
-    def request(self, method, path, payload=None):
+    def request(self, method, path, payload=None, extra_headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
-            headers = {"Host": f"localhost:{self.port}"}
+            headers = {"Host": f"localhost:{self.port}", **(extra_headers or {})}
             body = json.dumps(payload).encode() if payload is not None else None
             conn.request(method, path, body=body, headers=headers)
             resp = conn.getresponse()
@@ -217,16 +220,24 @@ class MetadataReportRouteTest(unittest.TestCase):
             token = server._REPORT_SELECTIONS.remember(str(photo))
             self.assertTrue(token)
 
-            status, body = self.request("GET", f"/api/metadata-report?token={token}")
+            status, body = self.request(
+                "GET", "/api/metadata-report", extra_headers={"X-Fotonervic-Report": token}
+            )
             self.assertEqual(status, 200)
             report = json.loads(body)
             self.assertEqual(report["integrity"], "ok")
             self.assertTrue(report["has_gps"])
 
-            # No caller-supplied path is accepted, and unknown tokens fail.
+            # No caller-supplied path is accepted, unknown tokens fail, and
+            # a token in the URL is not accepted at all, so it cannot be
+            # replayed from a request log.
             status, _ = self.request("GET", f"/api/metadata-report?path={quote(str(photo))}")
             self.assertEqual(status, 400)
-            status, _ = self.request("GET", "/api/metadata-report?token=nope")
+            status, _ = self.request(
+                "GET", "/api/metadata-report", extra_headers={"X-Fotonervic-Report": "nope"}
+            )
+            self.assertEqual(status, 400)
+            status, _ = self.request("GET", f"/api/metadata-report?token={token}")
             self.assertEqual(status, 400)
 
             gif = root / "photo.gif"
@@ -235,9 +246,47 @@ class MetadataReportRouteTest(unittest.TestCase):
 
             # A file replaced after the scan no longer matches its token.
             Image.new("RGB", (16, 16), color="blue").save(photo, "JPEG")
-            status, body = self.request("GET", f"/api/metadata-report?token={token}")
+            status, body = self.request(
+                "GET", "/api/metadata-report", extra_headers={"X-Fotonervic-Report": token}
+            )
             self.assertEqual(status, 400)
             self.assertIn("changed since the scan", json.loads(body)["error"])
+
+    def test_request_log_redacts_query_token(self):
+        fake = types.SimpleNamespace(address_string=lambda: "127.0.0.1")
+        with self.assertLogs("backend.server", level="DEBUG") as logs:
+            ScannerHandler.log_message(
+                fake, '"GET /api/metadata-report?token=secret123 HTTP/1.1" %s', "200"
+            )
+        self.assertNotIn("secret123", "\n".join(logs.output))
+        self.assertIn("token=<redacted>", "\n".join(logs.output))
+
+
+class ReportSelectionsTest(unittest.TestCase):
+    def test_scan_larger_than_cache_keeps_every_token_live(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            photos = []
+            for index in range(5):
+                photo = root / f"photo{index}.jpg"
+                Image.new("RGB", (8, 8)).save(photo, "JPEG")
+                photos.append(photo)
+            selections = ReportSelections()
+            with mock.patch.object(metadata_report, "_MAX_SELECTIONS", 3):
+                scan = selections.begin_scan()
+                tokens = [selections.remember(str(photo), scan) for photo in photos]
+                # The current scan exceeds the cache limit, and none of its
+                # selections is evicted to make room for a later card.
+                self.assertTrue(all(tokens))
+                for token in tokens:
+                    self.assertIsNotNone(selections.claim(token))
+                # A later scan may evict the earlier scan's selections,
+                # never its own.
+                later = selections.begin_scan()
+                later_tokens = [selections.remember(str(photo), later) for photo in photos[:3]]
+                for token in later_tokens:
+                    self.assertIsNotNone(selections.claim(token))
+                self.assertIsNone(selections.claim(tokens[0]))
 
 
 if __name__ == "__main__":

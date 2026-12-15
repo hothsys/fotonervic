@@ -460,14 +460,23 @@ class ReportSelections:
     The report route accepts only a token issued here, never a caller
     supplied path. Each token is bound to the file identity recorded at
     scan time, and the checked read must match it, so a replaced file
-    fails closed instead of being reported.
+    fails closed instead of being reported. Selections from the current
+    scan are never evicted to make room, however large the scan: only
+    expired selections and selections from earlier scans are dropped,
+    so every card the scan renders keeps a live token.
     """
 
     def __init__(self):
         self._lock = threading.Lock()
         self._selections = {}
+        self._scan = 0
 
-    def remember(self, filepath: str):
+    def begin_scan(self):
+        with self._lock:
+            self._scan += 1
+            return self._scan
+
+    def remember(self, filepath: str, scan=None):
         ext = Path(filepath).suffix.lower()
         if ext not in JPEG_EXTS and ext not in PNG_EXTS:
             return None
@@ -490,15 +499,24 @@ class ReportSelections:
         token = secrets.token_urlsafe(24)
         now = time.monotonic()
         with self._lock:
+            if scan is None:
+                scan = self._scan
             self._selections = {
                 key: value for key, value in self._selections.items() if value[2] > now
             }
             while len(self._selections) >= _MAX_SELECTIONS:
-                self._selections.pop(next(iter(self._selections)))
+                older = next(
+                    (key for key, value in self._selections.items() if value[3] != scan),
+                    None,
+                )
+                if older is None:
+                    break
+                self._selections.pop(older)
             self._selections[token] = (
                 str(parent / name),
                 identity,
                 now + _SELECTION_SECONDS,
+                scan,
             )
         return token
 

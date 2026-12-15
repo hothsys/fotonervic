@@ -9,7 +9,10 @@ async function showMetadataReport(token) {
   panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
   let report;
   try {
-    const r = await fetch(`/api/metadata-report?token=${encodeURIComponent(token)}`);
+    // The token travels in a header, never the URL, so it stays out of logs.
+    const r = await fetch("/api/metadata-report", {
+      headers: { "X-Fotonervic-Report": token },
+    });
     report = await r.json();
     if (!r.ok) throw new Error(report.error || "Metadata report failed");
   } catch (e) {

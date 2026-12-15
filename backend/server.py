@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -466,6 +467,7 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         _register_root(root_dir)
 
         cancel = _start_job(exif_state)
+        scan = _REPORT_SELECTIONS.begin_scan()
         results = exif_state["results"]
 
         self.send_response(200)
@@ -478,7 +480,7 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         try:
             for event in exif_scan_gen(root_dir, cancel):
                 if event.get("type") == "exif_result":
-                    token = _REPORT_SELECTIONS.remember(event.get("filepath", ""))
+                    token = _REPORT_SELECTIONS.remember(event.get("filepath", ""), scan)
                     if token:
                         event["metadata_report_token"] = token
                     results.append(event)
@@ -501,10 +503,11 @@ class ScannerHandler(SimpleHTTPRequestHandler):
 
     def _handle_metadata_report(self):
         """Report-only metadata inspection for one scanned JPEG/PNG file:
-        GET /api/metadata-report?token=... The token is issued by the Exif
-        scan and bound to that file's identity; no caller path is accepted.
-        Reads the file once, writes nothing."""
-        token = self._query_params().get("token", [""])[0].strip()
+        GET /api/metadata-report with the scan-issued token in the
+        X-Fotonervic-Report header, never in the URL, so it cannot land
+        in the request log. The token is bound to that file's identity;
+        no caller path is accepted. Reads the file once, writes nothing."""
+        token = self.headers.get("X-Fotonervic-Report", "").strip()
         selection = _REPORT_SELECTIONS.claim(token)
         if selection is None:
             return self._send_json({"error": "Run Exif Info again to report on this photo"}, 400)
@@ -894,5 +897,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
             pass
 
     def log_message(self, format, *args):
-        # The standard access log, and send_error's messages: DEBUG only
-        log.debug(f"{self.address_string()} {format % args}")
+        # The standard access log, and send_error's messages: DEBUG only.
+        # Redact any capability that still arrives in a query string, so a
+        # token can never be replayed from the log.
+        message = re.sub(r"([?&]token=)[^&\s\"']+", r"\1<redacted>", format % args)
+        log.debug(f"{self.address_string()} {message}")
