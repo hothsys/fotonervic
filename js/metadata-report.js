@@ -2,14 +2,14 @@
 // Shows the metadata it carries, its integrity result, and what a later
 // scrub export would remove. This slice writes nothing and makes no copy.
 
-async function showMetadataReport(path) {
+async function showMetadataReport(token) {
   const panel = document.getElementById("metadata-report");
   panel.hidden = false;
   panel.innerHTML = '<p class="metadata-report-note">Reading metadata…</p>';
   panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
   let report;
   try {
-    const r = await fetch(`/api/metadata-report?path=${encodeURIComponent(path)}`);
+    const r = await fetch(`/api/metadata-report?token=${encodeURIComponent(token)}`);
     report = await r.json();
     if (!r.ok) throw new Error(report.error || "Metadata report failed");
   } catch (e) {

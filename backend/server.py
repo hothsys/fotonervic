@@ -33,7 +33,7 @@ from backend.metadata_export import (
     scrub_snapshot,
     write_new_copy,
 )
-from backend.metadata_report import inspect_metadata
+from backend.metadata_report import ReportSelections, inspect_metadata
 from backend.preview import clear_preview_cache, get_preview
 from backend.repair import salvage_jpeg
 from backend.scan import count_media_gen, count_state, scan_directory_gen, scan_state
@@ -79,6 +79,7 @@ def _is_under_scanned_root(path):
 # refused with 413 instead of being read.
 MAX_JSON_BODY = 1_048_576
 _EXPORT_DESTINATIONS = ExportDestinations()
+_REPORT_SELECTIONS = ReportSelections()
 _EXPORT_LOCK = threading.Lock()
 
 # ─── HTTP server ──────────────────────────────────────────────────────────────
@@ -477,6 +478,9 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         try:
             for event in exif_scan_gen(root_dir, cancel):
                 if event.get("type") == "exif_result":
+                    token = _REPORT_SELECTIONS.remember(event.get("filepath", ""))
+                    if token:
+                        event["metadata_report_token"] = token
                     results.append(event)
                 line = f"data: {json.dumps(event, default=str)}\n\n"
                 self.wfile.write(line.encode())
@@ -496,17 +500,17 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         self._send_json({"path": filepath, **check_integrity(filepath)})
 
     def _handle_metadata_report(self):
-        """Report-only metadata inspection for one JPEG/PNG file (#111):
-        GET /api/metadata-report?path=... Reads the file, writes nothing."""
-        filepath = self._query_params().get("path", [""])[0].strip()
-        if filepath and not _is_under_scanned_root(filepath):
-            return self._send_json({"error": "Path is outside the scanned folders"}, 400)
-        if not filepath:
-            return self._send_json({"error": "File not found"}, 404)
+        """Report-only metadata inspection for one scanned JPEG/PNG file:
+        GET /api/metadata-report?token=... The token is issued by the Exif
+        scan and bound to that file's identity; no caller path is accepted.
+        Reads the file once, writes nothing."""
+        token = self._query_params().get("token", [""])[0].strip()
+        selection = _REPORT_SELECTIONS.claim(token)
+        if selection is None:
+            return self._send_json({"error": "Run Exif Info again to report on this photo"}, 400)
+        filepath, identity = selection
         try:
-            # inspect_metadata does the single checked read under the
-            # scanned roots; every report field uses that snapshot.
-            self._send_json(inspect_metadata(filepath, SCANNED_ROOTS))
+            self._send_json(inspect_metadata(filepath, [os.path.dirname(filepath)], identity))
         except FileNotFoundError:
             self._send_json({"error": "File not found"}, 404)
         except ValueError as e:

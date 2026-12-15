@@ -210,34 +210,34 @@ class MetadataReportRouteTest(unittest.TestCase):
             conn.close()
 
     def test_route_reports_and_guards(self):
-        server.SCANNED_ROOTS.clear()
-        self.addCleanup(server.SCANNED_ROOTS.clear)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             photo = root / "photo.jpg"
             Image.new("RGB", (32, 24), color="red").save(photo, "JPEG", exif=_fake_exif())
-            status, _ = self.request("POST", "/api/register-root", {"dir": str(root)})
-            self.assertEqual(status, 200)
+            token = server._REPORT_SELECTIONS.remember(str(photo))
+            self.assertTrue(token)
 
-            status, body = self.request("GET", f"/api/metadata-report?path={quote(str(photo))}")
+            status, body = self.request("GET", f"/api/metadata-report?token={token}")
             self.assertEqual(status, 200)
             report = json.loads(body)
             self.assertEqual(report["integrity"], "ok")
             self.assertTrue(report["has_gps"])
 
-            status, _ = self.request("GET", "/api/metadata-report?path=/etc/hosts")
-            self.assertEqual(status, 400)  # outside the scanned folders
+            # No caller-supplied path is accepted, and unknown tokens fail.
+            status, _ = self.request("GET", f"/api/metadata-report?path={quote(str(photo))}")
+            self.assertEqual(status, 400)
+            status, _ = self.request("GET", "/api/metadata-report?token=nope")
+            self.assertEqual(status, 400)
 
             gif = root / "photo.gif"
             Image.new("RGB", (8, 8)).save(gif, "GIF")
-            status, body = self.request("GET", f"/api/metadata-report?path={quote(str(gif))}")
-            self.assertEqual(status, 400)
-            self.assertIn("JPEG and PNG", json.loads(body)["error"])
+            self.assertIsNone(server._REPORT_SELECTIONS.remember(str(gif)))
 
-            status, _ = self.request(
-                "GET", f"/api/metadata-report?path={quote(str(root / 'missing.jpg'))}"
-            )
-            self.assertEqual(status, 404)
+            # A file replaced after the scan no longer matches its token.
+            Image.new("RGB", (16, 16), color="blue").save(photo, "JPEG")
+            status, body = self.request("GET", f"/api/metadata-report?token={token}")
+            self.assertEqual(status, 400)
+            self.assertIn("changed since the scan", json.loads(body)["error"])
 
 
 if __name__ == "__main__":

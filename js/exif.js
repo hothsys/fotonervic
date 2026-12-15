@@ -270,7 +270,7 @@ function addExifCard(ev) {
           : '<div class="exif-card-no-exif">No EXIF</div>'
       }
       ${damaged ? `<div class="card-tags">${integrityTagHtml(ev)}</div>` : ""}
-      ${JPEG_EXTS.has(ev.ext) || ev.ext === ".png" ? `<button class="btn-outline metadata-report-btn" data-metadata-report="${escHtml(ev.filepath)}">Metadata report</button>` : ""}
+      ${JPEG_EXTS.has(ev.ext) || ev.ext === ".png" ? `<button class="btn-outline metadata-report-btn" data-metadata-report="${escHtml(ev.metadata_report_token || "")}">Metadata report</button>` : ""}
     </div>
   `;
 

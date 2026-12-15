@@ -14,7 +14,10 @@ including that no EXIF thumbnail or GPS data remains.
 
 import io
 import os
+import secrets
 import stat
+import threading
+import time
 from pathlib import Path
 
 from backend.exif import _extract_pillow_exif
@@ -170,7 +173,7 @@ def _png_chunks(data: bytes) -> list:
     return chunks
 
 
-def _read_checked_snapshot(filepath: str, allowed_roots) -> tuple[str, bytes]:
+def _read_checked_snapshot(filepath: str, allowed_roots) -> tuple[str, bytes, tuple]:
     """Single checked read of a regular JPEG/PNG under a scanned root.
 
     The requested name is resolved only to choose the scanned root and the
@@ -239,7 +242,7 @@ def _read_checked_snapshot(filepath: str, allowed_roots) -> tuple[str, bytes]:
             getattr(before, name) != getattr(after, name) for name in identity
         ):
             raise ValueError("Photo changed while it was being read; try again")
-        return str(resolved), data
+        return str(resolved), data, tuple(getattr(before, name) for name in identity)
     finally:
         os.close(fd)
 
@@ -357,7 +360,7 @@ def _snapshot_integrity(data: bytes, is_jpeg: bool) -> dict:
         return {"integrity": "corrupt", "integrity_reason": f"Decode error: {err}"}
 
 
-def inspect_metadata(filepath: str, allowed_roots) -> dict:
+def inspect_metadata(filepath: str, allowed_roots, expected_identity=None) -> dict:
     """Read-only metadata report for one JPEG or PNG file.
 
     One checked read (see _read_checked_snapshot) produces an immutable
@@ -367,7 +370,9 @@ def inspect_metadata(filepath: str, allowed_roots) -> dict:
     export_ready is False, and a later export must produce no output for
     it. This function never writes to the source or anywhere else.
     """
-    filepath, data = _read_checked_snapshot(filepath, allowed_roots)
+    filepath, data, identity = _read_checked_snapshot(filepath, allowed_roots)
+    if expected_identity is not None and identity != tuple(expected_identity):
+        raise ValueError("Photo changed since the scan; run Exif Info again")
     is_jpeg = Path(filepath).suffix.lower() in JPEG_EXTS
     containers = _jpeg_segments(data) if is_jpeg else _png_chunks(data)
     fields, orientation, thumbnail = _snapshot_fields(data, is_jpeg)
@@ -443,3 +448,68 @@ def inspect_metadata(filepath: str, allowed_roots) -> dict:
         ],
         "limits": LIMITS,
     }
+
+
+_SELECTION_SECONDS = 2 * 60 * 60
+_MAX_SELECTIONS = 4096
+
+
+class ReportSelections:
+    """Short-lived capabilities for JPEG/PNG files found by an Exif scan.
+
+    The report route accepts only a token issued here, never a caller
+    supplied path. Each token is bound to the file identity recorded at
+    scan time, and the checked read must match it, so a replaced file
+    fails closed instead of being reported.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._selections = {}
+
+    def remember(self, filepath: str):
+        ext = Path(filepath).suffix.lower()
+        if ext not in JPEG_EXTS and ext not in PNG_EXTS:
+            return None
+        parent = Path(os.path.realpath(os.path.dirname(filepath)))
+        name = os.path.basename(filepath)
+        try:
+            with _open_absolute_folder(str(parent)) as dir_fd:
+                info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        except (OSError, ValueError):
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        identity = (
+            info.st_dev,
+            info.st_ino,
+            info.st_size,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+        )
+        token = secrets.token_urlsafe(24)
+        now = time.monotonic()
+        with self._lock:
+            self._selections = {
+                key: value for key, value in self._selections.items() if value[2] > now
+            }
+            while len(self._selections) >= _MAX_SELECTIONS:
+                self._selections.pop(next(iter(self._selections)))
+            self._selections[token] = (
+                str(parent / name),
+                identity,
+                now + _SELECTION_SECONDS,
+            )
+        return token
+
+    def claim(self, token: str):
+        if not token or len(token) > 64:
+            return None
+        with self._lock:
+            selection = self._selections.get(token)
+            if selection is not None and selection[2] <= time.monotonic():
+                self._selections.pop(token, None)
+                selection = None
+        if selection is None:
+            return None
+        return selection[0], selection[1]
