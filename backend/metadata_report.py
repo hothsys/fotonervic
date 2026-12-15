@@ -15,9 +15,10 @@ including that no EXIF thumbnail or GPS data remains.
 import io
 import os
 import stat
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from backend.exif import _extract_pillow_exif
+from backend.export_destination import _open_absolute_folder
 from backend.formats import JPEG_EXTS, PNG_EXTS
 from backend.pilflag import flag_lock
 
@@ -169,28 +170,6 @@ def _png_chunks(data: bytes) -> list:
     return chunks
 
 
-def _open_directory_chain(parts) -> int:
-    """Open an absolute directory path component by component, never
-    following a link. Returns the final directory descriptor."""
-    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
-        raise ValueError("Checked metadata report is not available on this system")
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    if hasattr(os, "O_CLOEXEC"):
-        flags |= os.O_CLOEXEC
-    fd = os.open("/", flags)
-    try:
-        for part in parts:
-            if part in ("", ".", "..") or "/" in part or "\x00" in part:
-                raise ValueError("Path is outside the scanned folders")
-            next_fd = os.open(part, flags, dir_fd=fd)
-            os.close(fd)
-            fd = next_fd
-        return fd
-    except BaseException:
-        os.close(fd)
-        raise
-
-
 def _read_checked_snapshot(filepath: str, allowed_roots) -> tuple[str, bytes]:
     """Single checked read of a regular JPEG/PNG under a scanned root.
 
@@ -224,10 +203,10 @@ def _read_checked_snapshot(filepath: str, allowed_roots) -> tuple[str, bytes]:
     else:
         raise ValueError("Path is outside the scanned folders")
     resolved = parent / name
-    relative_dirs = parent.relative_to(root).parts
 
-    dir_fd = _open_directory_chain(PurePosixPath(str(root)).parts[1:] + relative_dirs)
-    try:
+    # Reuse the export folder opener: each directory component is opened
+    # relative to the previous descriptor, never following a link.
+    with _open_absolute_folder(str(parent)) as dir_fd:
         flags = os.O_RDONLY | os.O_NOFOLLOW
         if hasattr(os, "O_CLOEXEC"):
             flags |= os.O_CLOEXEC
@@ -239,8 +218,6 @@ def _read_checked_snapshot(filepath: str, allowed_roots) -> tuple[str, bytes]:
             raise
         except OSError as exc:
             raise ValueError("Metadata report supports regular JPEG and PNG files only") from exc
-    finally:
-        os.close(dir_fd)
     try:
         before = os.fstat(fd)
         if not stat.S_ISREG(before.st_mode):
