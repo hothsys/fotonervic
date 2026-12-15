@@ -196,16 +196,15 @@ def inspect_metadata(filepath: str, allowed_roots) -> dict:
     ext = Path(filepath).suffix.lower()
     if ext not in JPEG_EXTS and ext not in PNG_EXTS:
         raise ValueError("Metadata report supports JPEG and PNG only")
-    real = os.path.realpath(filepath)
+    resolved = Path(filepath).resolve()
     for root in allowed_roots:
-        root_real = os.path.realpath(root)
-        if real == root_real or real.startswith(root_real + os.sep):
+        if resolved.is_relative_to(Path(root).resolve()):
             break
     else:
         raise ValueError("Path is outside the scanned folders")
-    if not os.path.isfile(real):
+    if not resolved.is_file():
         raise FileNotFoundError(filepath)
-    filepath = real
+    filepath = str(resolved)
 
     with open(filepath, "rb") as f:
         data = f.read()
