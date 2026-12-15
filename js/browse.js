@@ -2,8 +2,15 @@
 
 // ── Browse directory modal ───────────────────────────────────────────────────
 let browseCurrentPath = "";
+let browseSelection = null;
+let browseForExport = false;
+let browseRequestId = 0;
 
-function openBrowse() {
+function openBrowse(mode) {
+  browseForExport = mode === "metadata-export";
+  document.getElementById("browse-title").textContent = browseForExport
+    ? "Choose output folder"
+    : "Choose Directory";
   var overlay = document.getElementById("browse-overlay");
   var list = document.getElementById("browse-list");
   var bc = document.getElementById("browse-breadcrumb");
@@ -11,14 +18,22 @@ function openBrowse() {
   bc.innerHTML = "";
   overlay.classList.add("open");
   var input = document.getElementById("dir-input").value.trim();
-  browseTo(input || "");
+  browseTo(browseForExport ? "" : input || "");
 }
 
 function closeBrowse() {
+  browseRequestId++;
   document.getElementById("browse-overlay").classList.remove("open");
 }
 
 function selectBrowseDir() {
+  if (!browseCurrentPath) return;
+  if (browseForExport) {
+    if (!browseSelection) return;
+    setMetadataExportFolder(browseCurrentPath, browseSelection);
+    closeBrowse();
+    return;
+  }
   document.getElementById("dir-input").value = browseCurrentPath;
   closeBrowse();
   scheduleDirCount(true);
@@ -99,6 +114,8 @@ function renderBrowseData(d) {
   var list = document.getElementById("browse-list");
   var bc = document.getElementById("browse-breadcrumb");
   browseCurrentPath = d.current;
+  browseSelection = d.export_selection || null;
+  document.getElementById("browse-select").disabled = browseForExport && !browseSelection;
 
   // Build breadcrumb
   bc.innerHTML = "";
@@ -136,6 +153,12 @@ function renderBrowseData(d) {
       '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 18l-6-6 6-6"/></svg><span style="color:var(--text2)">..</span>';
     list.appendChild(up);
   }
+  if (browseForExport && !browseSelection) {
+    const unavailable = document.createElement("div");
+    unavailable.className = "browse-empty";
+    unavailable.textContent = "This folder is unavailable for a safe export.";
+    list.appendChild(unavailable);
+  }
   if (d.dirs.length === 0 && !d.parent) {
     let empty = document.createElement("div");
     empty.className = "browse-empty";
@@ -153,11 +176,13 @@ function renderBrowseData(d) {
   }
 }
 
-function fetchBrowse(url, retriesLeft) {
+function fetchBrowse(url, retriesLeft, requestId) {
   var list = document.getElementById("browse-list");
   var xhr = new XMLHttpRequest();
   xhr.open("GET", url, true);
+  if (browseForExport) xhr.setRequestHeader("X-Fotonervic-Export-Browse", "1");
   xhr.onload = () => {
+    if (requestId !== browseRequestId) return;
     if (xhr.status !== 200) {
       list.innerHTML =
         '<div class="browse-empty" style="color:var(--red)">Server error (' +
@@ -173,10 +198,11 @@ function fetchBrowse(url, retriesLeft) {
     }
   };
   xhr.onerror = () => {
+    if (requestId !== browseRequestId) return;
     if (retriesLeft > 0) {
       list.innerHTML = '<div class="browse-empty">Retrying\u2026</div>';
       setTimeout(() => {
-        fetchBrowse(url, retriesLeft - 1);
+        if (requestId === browseRequestId) fetchBrowse(url, retriesLeft - 1, requestId);
       }, 500);
     } else {
       list.innerHTML =
@@ -187,5 +213,8 @@ function fetchBrowse(url, retriesLeft) {
 }
 
 function browseTo(path) {
-  fetchBrowse(`/api/browse?path=${encodeURIComponent(path)}`, 2);
+  browseCurrentPath = "";
+  browseSelection = null;
+  document.getElementById("browse-select").disabled = true;
+  fetchBrowse(`/api/browse?path=${encodeURIComponent(path)}`, 2, ++browseRequestId);
 }
