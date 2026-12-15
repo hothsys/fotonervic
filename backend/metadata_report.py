@@ -12,7 +12,6 @@ uncertain input produces no output; the copy is verified by reading it back,
 including that no EXIF thumbnail or GPS data remains.
 """
 
-import os
 from pathlib import Path
 
 from backend.exif import extract_exif
