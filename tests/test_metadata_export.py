@@ -136,13 +136,16 @@ class ExportTests(unittest.TestCase):
             (root / "prior.jpg").write_bytes(b"already present")
             result = scrub_snapshot(source.read_bytes())
             fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+
+            def attempt(name):
+                with patch("backend.metadata_export._new_copy_name", return_value=name):
+                    return write_new_copy(fd, result)
+
             try:
                 before = source.stat()
                 for name in ("original.jpg", "alias.jpg", "hard.jpg", "prior.jpg"):
                     with self.subTest(name=name), self.assertRaises(FileExistsError):
-                        write_new_copy(fd, name, result)
-                with self.assertRaises(UnsafeExport):
-                    write_new_copy(fd, "../parent.jpg", result)
+                        attempt(name)
                 with (
                     patch(
                         "backend.metadata_export.os.fsync",
@@ -150,7 +153,7 @@ class ExportTests(unittest.TestCase):
                     ),
                     self.assertRaises(OSError),
                 ):
-                    write_new_copy(fd, "interrupted.jpg", result)
+                    attempt("interrupted.jpg")
                 real_link = os.link
 
                 def create_racer(*args, **kwargs):
@@ -161,15 +164,16 @@ class ExportTests(unittest.TestCase):
                     patch("backend.metadata_export.os.link", side_effect=create_racer),
                     self.assertRaises(FileExistsError),
                 ):
-                    write_new_copy(fd, "race.jpg", result)
+                    attempt("race.jpg")
                 self.assertEqual((root / "race.jpg").read_bytes(), b"other writer")
-                write_new_copy(fd, "new.jpg", result)
-                self.assertEqual((root / "new.jpg").read_bytes(), result.data)
+                name = write_new_copy(fd, result)
+                self.assertRegex(name, r"^scrubbed-[0-9a-f]{24}\.jpg$")
+                self.assertEqual((root / name).read_bytes(), result.data)
                 self.assertFalse((root / "interrupted.jpg").exists())
                 self.assertEqual(list(root.glob("*.partial")), [])
                 self.assertEqual(source.read_bytes(), data)
                 self.assertEqual(source.stat().st_mtime_ns, before.st_mtime_ns)
-                self.assertNotEqual(source.stat().st_ino, (root / "new.jpg").stat().st_ino)
+                self.assertNotEqual(source.stat().st_ino, (root / name).stat().st_ino)
                 self.assertEqual((root / "prior.jpg").read_bytes(), b"already present")
             finally:
                 os.close(fd)
@@ -241,10 +245,10 @@ class ExportApiTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 return reply["export_selection"]
 
-            def submit(name, token, *, origin=None, body=data):
+            def submit(token, *, origin=None, body=data, query=""):
                 return self.ask(
                     "POST",
-                    "/api/metadata-export?" + urlencode({"filename": name}),
+                    "/api/metadata-export" + query,
                     body=body,
                     headers={
                         "Content-Type": "application/octet-stream",
@@ -253,21 +257,24 @@ class ExportApiTests(unittest.TestCase):
                     },
                 )
 
-            self.assertEqual(submit("bad.png", selected(), origin="http://example.invalid")[0], 403)
-            self.assertEqual(submit("bad.png", "missing")[0], 422)
-            self.assertEqual(submit("bad.png", selected(), body=b"broken")[0], 422)
-            self.assertEqual(submit("source.png", selected())[0], 409)
-            self.assertEqual(submit("../bad.png", selected())[0], 422)
+            self.assertEqual(submit(selected(), origin="http://example.invalid")[0], 403)
+            self.assertEqual(submit("missing")[0], 422)
+            self.assertEqual(submit(selected(), body=b"broken")[0], 422)
+            self.assertEqual(submit(selected(), query="?filename=source.png")[0], 400)
+            with patch("backend.metadata_export._new_copy_name", return_value="source.png"):
+                self.assertEqual(submit(selected())[0], 409)
             token = selected()
-            status, result = submit("clean.png", token)
+            status, result = submit(token)
             self.assertEqual(status, 201)
+            name = result["filename"]
+            self.assertRegex(name, r"^scrubbed-[0-9a-f]{24}\.png$")
             self.assertEqual(
-                result, {"filename": "clean.png", "format": "PNG", "image_data_reencoded": True}
+                result, {"filename": name, "format": "PNG", "image_data_reencoded": True}
             )
-            self.assertEqual(submit("second.png", token)[0], 422)
-            self.assertEqual(sorted(f.name for f in root.iterdir()), ["clean.png", "source.png"])
+            self.assertEqual(submit(token)[0], 422)
+            self.assertEqual(sorted(f.name for f in root.iterdir()), [name, "source.png"])
             self.assertEqual(source.read_bytes(), data)
-            with Image.open(root / "clean.png") as exported:
+            with Image.open(root / name) as exported:
                 self.assertEqual(exported.size, (16, 24))
                 self.assertFalse(exported.getexif())
 

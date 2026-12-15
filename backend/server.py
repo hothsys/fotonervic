@@ -618,6 +618,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
             return self._send_json({"error": "Export requires the local app page."}, 403)
         if self.headers.get_content_type() != "application/octet-stream":
             return self._send_json({"error": "Choose one JPEG or PNG photo."}, 415)
+        if urlparse(self.path).query:
+            return self._send_json({"error": "The app chooses a fresh filename for the copy."}, 400)
         fields = self.headers.get_all("Content-Length") or []
         if (
             self.headers.get("Transfer-Encoding")
@@ -638,7 +640,6 @@ class ScannerHandler(SimpleHTTPRequestHandler):
             )
         try:
             selection = self.headers.get("X-Fotonervic-Destination", "")
-            name = self._query_params().get("filename", [""])[0]
             with _EXPORT_DESTINATIONS.claim(selection) as dest:
                 old_timeout = self.connection.gettimeout()
                 try:
@@ -649,12 +650,13 @@ class ScannerHandler(SimpleHTTPRequestHandler):
                 if len(data) != size:
                     return self._send_json({"error": "The photo upload did not finish."}, 400)
                 result = scrub_snapshot(data)
-                write_new_copy(dest, name, result)
+                name = write_new_copy(dest, result)
         except TimeoutError:
             return self._send_json({"error": "The photo upload timed out."}, 408)
         except FileExistsError:
             return self._send_json(
-                {"error": "That name already exists. Choose a new filename."}, 409
+                {"error": "The generated name already exists. Choose the folder again and retry."},
+                409,
             )
         except UnsafeExport as exc:
             return self._send_json({"error": str(exc)}, 422)

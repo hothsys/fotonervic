@@ -7,7 +7,6 @@ import struct
 import warnings
 import zlib
 from dataclasses import dataclass
-from pathlib import PurePath
 
 from PIL import Image, ImageChops, ImageFile, ImageStat
 from PIL.ExifTags import IFD
@@ -247,24 +246,21 @@ def scrub_snapshot(data: bytes) -> ScrubbedImage:
     return ScrubbedImage(data_out, image_format, reencoded)
 
 
-def write_new_copy(directory_fd: int, filename: str, image: ScrubbedImage) -> None:
-    """Publish a finished copy without replacing any existing file or link.
+def _new_copy_name(image_format):
+    if image_format not in ("JPEG", "PNG"):
+        raise UnsafeExport("Export supports JPEG and PNG only.")
+    suffix = "jpg" if image_format == "JPEG" else "png"
+    return f"scrubbed-{secrets.token_hex(12)}.{suffix}"
 
-    The caller supplies an explicitly chosen open directory. No source path
-    is accepted by this API. Create and sync a private scratch file first,
-    then link it at the final name exclusively; partial output is never visible.
+
+def write_new_copy(directory_fd: int, image: ScrubbedImage) -> str:
+    """Publish a finished copy at a server-generated name, without replacement.
+
+    The caller supplies an explicitly chosen open directory. No input or output
+    pathname is accepted here. Sync the output before linking it at the final
+    name exclusively, so partial output is never visible.
     """
-    suffix = PurePath(filename).suffix.lower()
-    allowed = (".jpg", ".jpeg") if image.format == "JPEG" else (".png",)
-    if (
-        not filename
-        or len(filename.encode("utf-8")) > 255
-        or "/" in filename
-        or "\\" in filename
-        or any(ord(ch) < 32 or ord(ch) == 127 for ch in filename)
-        or suffix not in allowed
-    ):
-        raise UnsafeExport("Choose a new filename for the exported image format.")
+    filename = _new_copy_name(image.format)
     try:
         os.stat(filename, dir_fd=directory_fd, follow_symlinks=False)
     except FileNotFoundError:
@@ -302,3 +298,4 @@ def write_new_copy(directory_fd: int, filename: str, image: ScrubbedImage) -> No
         if stage_fd is not None:
             os.close(stage_fd)
         os.rmdir(staged, dir_fd=directory_fd)
+    return filename

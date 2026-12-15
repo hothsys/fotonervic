@@ -68,7 +68,7 @@ Each file also gets the same integrity check as Scan Directory: damaged files ge
 
 ## Export a metadata-free photo copy
 
-Open **Export a metadata-free photo copy**, choose a healthy JPEG or PNG up to 64 MiB and 30 megapixels, then choose an existing output folder and an unused filename. The app processes a read-only snapshot of the browser-selected photo on your computer, with no network service. It never writes back to the source or replaces an existing file, including a symlink or hard link. Folders that do not support creating a new file atomically are refused.
+Open **Export a metadata-free photo copy**, choose a healthy JPEG or PNG up to 64 MiB and 30 megapixels, then choose an existing output folder. The app generates a fresh filename and shows it after export. The app processes a read-only snapshot of the browser-selected photo on your computer, with no network service. It never writes back to the source or replaces an existing file, including a symlink or hard link. Folders that do not support creating a new file atomically are refused.
 
 The export removes supported embedded personal metadata, including EXIF (orientation, GPS, and embedded thumbnails), common JPEG metadata segments, and PNG text and time fields. Required image and display data can remain. It does not remove filenames, extended attributes, metadata in sidecars or other files, or personal information visible in the image itself. Do not treat the result as anonymous.
 

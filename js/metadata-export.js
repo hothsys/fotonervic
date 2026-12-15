@@ -2,7 +2,6 @@
 let metadataExportDestination = "";
 const metadataExportForm = document.getElementById("metadata-export-form");
 const metadataExportFile = document.getElementById("metadata-export-file");
-const metadataExportName = document.getElementById("metadata-export-name");
 const metadataExportBrowse = document.getElementById("metadata-export-browse");
 const metadataExportStatus = document.getElementById("metadata-export-status");
 
@@ -13,10 +12,6 @@ function setMetadataExportFolder(path, selection) {
 
 metadataExportBrowse.addEventListener("click", () => openBrowse("metadata-export"));
 metadataExportFile.addEventListener("change", () => {
-  const file = metadataExportFile.files[0];
-  if (!file) return;
-  const suffix = file.type === "image/png" || /\.png$/i.test(file.name) ? "png" : "jpg";
-  metadataExportName.value = `scrubbed.${suffix}`;
   metadataExportStatus.textContent = "";
 });
 
@@ -35,12 +30,10 @@ metadataExportForm.addEventListener("submit", async (event) => {
   if (submit.disabled) return;
   const selection = metadataExportDestination;
   const destination = document.getElementById("metadata-export-folder").textContent;
-  const name = metadataExportName.value;
-  for (const input of [submit, metadataExportBrowse, metadataExportFile, metadataExportName])
-    input.disabled = true;
+  for (const input of [submit, metadataExportBrowse, metadataExportFile]) input.disabled = true;
   metadataExportStatus.textContent = "Checking and exporting photo…";
   try {
-    const response = await fetch(`/api/metadata-export?filename=${encodeURIComponent(name)}`, {
+    const response = await fetch("/api/metadata-export", {
       method: "POST",
       headers: {
         "Content-Type": "application/octet-stream",
@@ -64,7 +57,6 @@ metadataExportForm.addEventListener("submit", async (event) => {
       "Lost contact before confirming the export. Check the output folder before trying again.";
   } finally {
     setMetadataExportFolder("", "");
-    for (const input of [submit, metadataExportBrowse, metadataExportFile, metadataExportName])
-      input.disabled = false;
+    for (const input of [submit, metadataExportBrowse, metadataExportFile]) input.disabled = false;
   }
 });

@@ -1591,14 +1591,6 @@ a.issue-filename:hover {
   max-width: 100%;
   font: inherit;
 }
-#metadata-export-name {
-  box-sizing: border-box;
-  padding: 8px 10px;
-  border: 1px solid var(--border2);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--text);
-}
 .metadata-export-folder-row {
   display: flex;
   flex-wrap: wrap;
