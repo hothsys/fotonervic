@@ -1599,6 +1599,8 @@ a.issue-filename:hover {
 }
 #metadata-export-status:empty {
   display: none;
+}
+
 /* ── Metadata report (#111) ── */
 .metadata-report {
   border: 1px solid var(--border);
