@@ -18,6 +18,7 @@ import secrets
 import stat
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 from backend.exif import _extract_pillow_exif
@@ -468,13 +469,40 @@ class ReportSelections:
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._selections = {}
+        # Active-scan selections live apart from older scans' selections,
+        # so registering a card never walks the active scan to find
+        # something evictable or expired. Both dicts keep insertion
+        # order, and _expiry is a queue of (expiry, token) in the same
+        # order: every selection gets the same lifetime from a monotonic
+        # clock, so expiry order is registration order. Pruning and
+        # eviction therefore touch only entries that actually leave,
+        # which keeps remember() O(1) amortized however large the
+        # active scan grows past _MAX_SELECTIONS.
+        self._active = {}
+        self._older = {}
+        self._expiry = deque()
         self._scan = 0
 
     def begin_scan(self):
         with self._lock:
+            # The previous scan's selections become older selections.
+            # Each token moves once in its life, so this stays linear
+            # in total registrations, not in scan size per file.
+            self._older.update(self._active)
+            self._active.clear()
             self._scan += 1
             return self._scan
+
+    def _prune_expired(self, now):
+        """Drop expired selections from the front of the expiry queue.
+
+        Caller holds the lock. Only entries that have expired (or were
+        already evicted) are touched; live entries are never scanned.
+        """
+        while self._expiry and self._expiry[0][0] <= now:
+            _, token = self._expiry.popleft()
+            self._active.pop(token, None)
+            self._older.pop(token, None)
 
     def remember(self, filepath: str, scan=None):
         ext = Path(filepath).suffix.lower()
@@ -497,37 +525,36 @@ class ReportSelections:
             info.st_ctime_ns,
         )
         token = secrets.token_urlsafe(24)
-        now = time.monotonic()
         with self._lock:
-            if scan is None:
-                scan = self._scan
-            self._selections = {
-                key: value for key, value in self._selections.items() if value[2] > now
-            }
-            while len(self._selections) >= _MAX_SELECTIONS:
-                older = next(
-                    (key for key, value in self._selections.items() if value[3] != scan),
-                    None,
-                )
-                if older is None:
-                    break
-                self._selections.pop(older)
-            self._selections[token] = (
-                str(parent / name),
-                identity,
-                now + _SELECTION_SECONDS,
-                scan,
-            )
+            # Read the clock under the lock so expiry-queue order always
+            # matches registration order.
+            now = time.monotonic()
+            self._prune_expired(now)
+            # Make room by dropping the oldest older-scan selections.
+            # Active-scan selections are never evicted, however far past
+            # the limit the scan runs, and finding a victim never scans
+            # them: the oldest older entry is the front of _older.
+            while len(self._active) + len(self._older) >= _MAX_SELECTIONS and self._older:
+                self._older.pop(next(iter(self._older)))
+            selection = (str(parent / name), identity, now + _SELECTION_SECONDS)
+            if scan is None or scan == self._scan:
+                self._active[token] = selection
+            else:
+                # A superseded scan still registering keeps its cards in
+                # older storage, behind every earlier selection, so
+                # eviction reaches them only after genuinely older ones.
+                self._older[token] = selection
+            self._expiry.append((selection[2], token))
         return token
 
     def claim(self, token: str):
         if not token or len(token) > 64:
             return None
         with self._lock:
-            selection = self._selections.get(token)
-            if selection is not None and selection[2] <= time.monotonic():
-                self._selections.pop(token, None)
-                selection = None
+            self._prune_expired(time.monotonic())
+            selection = self._active.get(token)
+            if selection is None:
+                selection = self._older.get(token)
         if selection is None:
             return None
         return selection[0], selection[1]

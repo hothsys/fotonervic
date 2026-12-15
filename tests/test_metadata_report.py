@@ -262,6 +262,30 @@ class MetadataReportRouteTest(unittest.TestCase):
         self.assertIn("token=<redacted>", "\n".join(logs.output))
 
 
+class _CountingDict(dict):
+    """Dict that counts iterations, to prove a path never scans it."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.iterations = 0
+
+    def __iter__(self):
+        self.iterations += 1
+        return super().__iter__()
+
+    def items(self):
+        self.iterations += 1
+        return super().items()
+
+    def keys(self):
+        self.iterations += 1
+        return super().keys()
+
+    def values(self):
+        self.iterations += 1
+        return super().values()
+
+
 class ReportSelectionsTest(unittest.TestCase):
     def test_scan_larger_than_cache_keeps_every_token_live(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -287,6 +311,54 @@ class ReportSelectionsTest(unittest.TestCase):
                 for token in later_tokens:
                     self.assertIsNotNone(selections.claim(token))
                 self.assertIsNone(selections.claim(tokens[0]))
+
+    def test_registering_past_the_limit_never_scans_active_entries(self):
+        # Deterministic, not timing based: count iterations over the
+        # active-scan storage while registering more cards after the
+        # limit. Rebuilding the token map or hunting for an older entry
+        # among the active ones would iterate it once per file.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            photos = []
+            for index in range(8):
+                photo = root / f"photo{index}.jpg"
+                Image.new("RGB", (8, 8)).save(photo, "JPEG")
+                photos.append(photo)
+            selections = ReportSelections()
+            with mock.patch.object(metadata_report, "_MAX_SELECTIONS", 3):
+                scan = selections.begin_scan()
+                tokens = [selections.remember(str(photo), scan) for photo in photos[:5]]
+                selections._active = _CountingDict(selections._active)
+                tokens += [selections.remember(str(photo), scan) for photo in photos[5:]]
+                self.assertEqual(selections._active.iterations, 0)
+                self.assertTrue(all(tokens))
+                for token in tokens:
+                    self.assertIsNotNone(selections.claim(token))
+
+    def test_expired_selections_stop_claiming_and_free_the_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            photos = []
+            for index in range(2):
+                photo = root / f"photo{index}.jpg"
+                Image.new("RGB", (8, 8)).save(photo, "JPEG")
+                photos.append(photo)
+            selections = ReportSelections()
+            clock = [1000.0]
+            with (
+                mock.patch.object(metadata_report, "_MAX_SELECTIONS", 1),
+                mock.patch.object(metadata_report.time, "monotonic", lambda: clock[0]),
+            ):
+                scan = selections.begin_scan()
+                first = selections.remember(str(photos[0]), scan)
+                self.assertIsNotNone(selections.claim(first))
+                clock[0] += metadata_report._SELECTION_SECONDS + 1
+                self.assertIsNone(selections.claim(first))
+                # The expired entry was pruned, so a later scan's card
+                # registers and claims normally at the same limit.
+                later = selections.begin_scan()
+                second = selections.remember(str(photos[1]), later)
+                self.assertIsNotNone(selections.claim(second))
 
 
 if __name__ == "__main__":
