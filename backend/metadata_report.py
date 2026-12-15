@@ -181,7 +181,7 @@ def _orientation_and_thumbnail(filepath: str):
         return None, False
 
 
-def inspect_metadata(filepath: str, allowed_roots=None) -> dict:
+def inspect_metadata(filepath: str, allowed_roots) -> dict:
     """Read-only metadata report for one JPEG or PNG file.
 
     Raises ValueError for other formats and for a path outside
@@ -197,10 +197,12 @@ def inspect_metadata(filepath: str, allowed_roots=None) -> dict:
     if ext not in JPEG_EXTS and ext not in PNG_EXTS:
         raise ValueError("Metadata report supports JPEG and PNG only")
     real = os.path.realpath(filepath)
-    if allowed_roots is not None:
-        roots = [os.path.realpath(root) for root in allowed_roots]
-        if not any(os.path.commonpath([real, root]) == root for root in roots):
-            raise ValueError("Path is outside the scanned folders")
+    for root in allowed_roots:
+        root_real = os.path.realpath(root)
+        if real == root_real or real.startswith(root_real + os.sep):
+            break
+    else:
+        raise ValueError("Path is outside the scanned folders")
     if not os.path.isfile(real):
         raise FileNotFoundError(filepath)
     filepath = real

@@ -25,7 +25,7 @@ from PIL.PngImagePlugin import PngInfo
 from PIL.TiffImagePlugin import IFDRational
 
 from backend import server
-from backend.metadata_report import inspect_metadata
+from backend.metadata_report import inspect_metadata as _inspect_metadata
 from backend.server import AppServer, ScannerHandler
 
 
@@ -42,6 +42,13 @@ def _fake_exif():
         4: (IFDRational(45, 1), IFDRational(30, 1), IFDRational(0, 1)),  # 45.5
     }
     return exif
+
+
+def inspect_metadata(path, allowed_roots=None):
+    """Test wrapper: default the allowed roots to the fixture's folder."""
+    if allowed_roots is None:
+        allowed_roots = [str(Path(path).parent)]
+    return _inspect_metadata(path, allowed_roots)
 
 
 class MetadataReportTest(unittest.TestCase):
