@@ -504,7 +504,9 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         if not filepath:
             return self._send_json({"error": "File not found"}, 404)
         try:
-            with open(filepath, "rb") as f:
+            # Guarded above by _is_under_scanned_root, and inspect_metadata
+            # rechecks the resolved path against the same roots.
+            with open(filepath, "rb") as f:  # codeql[py/path-injection]
                 data = f.read()
         except OSError:
             return self._send_json({"error": "File not found"}, 404)

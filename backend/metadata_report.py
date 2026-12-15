@@ -208,8 +208,10 @@ def inspect_metadata(filepath: str, data: bytes, allowed_roots) -> dict:
 
     is_jpeg = ext in JPEG_EXTS
     containers = _jpeg_segments(data) if is_jpeg else _png_chunks(data)
-    fields = extract_exif(filepath)
-    integrity = check_integrity(filepath)
+    # filepath was resolved and checked against allowed_roots above, at
+    # this boundary; tests cover outside, symlink, and ".." rejection.
+    fields = extract_exif(filepath)  # codeql[py/path-injection]
+    integrity = check_integrity(filepath)  # codeql[py/path-injection]
     orientation, thumbnail = _orientation_and_thumbnail(data)
 
     table = []
