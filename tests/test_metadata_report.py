@@ -74,9 +74,12 @@ class MetadataReportTest(unittest.TestCase):
         self.assertTrue(fields["Location (GPS)"]["removable"])
         self.assertEqual(fields["Camera make"]["value"], "FakeMake")
         self.assertEqual(fields["ISO"]["value"], 200)
-        # Orientation is display data, not personal data: kept, not removed.
+        # Orientation is reported as a value only: export handling is
+        # undecided, so the report must not promise to keep or remove it.
         self.assertEqual(fields["Orientation"]["value"], 6)
-        self.assertFalse(fields["Orientation"]["removable"])
+        self.assertEqual(fields["Orientation"]["scrub"], "undecided")
+        self.assertFalse(any("orientation" in item for item in report["would_keep"]))
+        self.assertTrue(any("orientation is undecided" in limit for limit in report["limits"]))
         app1 = [c for c in report["containers"] if c["name"] == "APP1"]
         self.assertEqual(len(app1), 1)
         self.assertTrue(app1[0]["removable"])
@@ -127,6 +130,24 @@ class MetadataReportTest(unittest.TestCase):
             inspect_metadata(str(path))
         with self.assertRaises(FileNotFoundError):
             inspect_metadata(str(self.dir / "missing.jpg"))
+
+    def test_allowed_roots_rejects_outside_and_symlink_escape(self):
+        inside = self.dir / "scanned"
+        inside.mkdir()
+        photo = inside / "photo.jpg"
+        Image.new("RGB", (32, 24), color="red").save(photo, "JPEG", exif=_fake_exif())
+        self.assertEqual(
+            inspect_metadata(str(photo), allowed_roots=[str(inside)])["integrity"], "ok"
+        )
+        outside = self._jpeg("outside.jpg")
+        with self.assertRaises(ValueError):
+            inspect_metadata(str(outside), allowed_roots=[str(inside)])
+        link = inside / "link.jpg"
+        link.symlink_to(outside)
+        with self.assertRaises(ValueError):
+            inspect_metadata(str(link), allowed_roots=[str(inside)])
+        with self.assertRaises(ValueError):
+            inspect_metadata(str(inside / ".." / "outside.jpg"), allowed_roots=[str(inside)])
 
     def test_inspection_writes_nothing_and_leaves_original_unchanged(self):
         for path in (self._jpeg(), self._png()):

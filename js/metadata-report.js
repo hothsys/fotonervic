@@ -20,7 +20,7 @@ async function showMetadataReport(path) {
     .map(
       (f) =>
         `<tr><td>${escHtml(f.field)}</td><td>${escHtml(String(f.value))}</td>` +
-        `<td>${escHtml(f.category)}</td><td>${f.removable ? "Would remove" : "Would keep"}</td></tr>`,
+        `<td>${escHtml(f.category)}</td><td>${f.scrub === "undecided" ? "Export handling undecided" : f.removable ? "Would remove" : "Would keep"}</td></tr>`,
     )
     .join("");
   const containers = report.containers

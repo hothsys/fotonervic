@@ -27,6 +27,9 @@ LIMITS = [
     "cover the filename, extended attributes, or filesystem timestamps.",
     "Metadata outside the supported embedded segments listed here is not "
     "inventoried, so a scrubbed copy must not be described as anonymous.",
+    "How a scrub export handles orientation is undecided: keeping the "
+    "orientation value and baking it into the pixels are different "
+    "guarantees, and this report does not settle that policy.",
 ]
 
 # JPEG header segments a scrub would remove by default: EXIF and XMP live in
@@ -160,8 +163,8 @@ def _png_chunks(data: bytes) -> list:
 
 def _orientation_and_thumbnail(filepath: str):
     """(EXIF orientation, embedded thumbnail present) read with Pillow.
-    Orientation is not personal data: a scrub keeps it (or bakes it in) so
-    the copy still displays upright. Best effort: (None, False) on error."""
+    Orientation is reported as a value only: how a scrub export handles
+    it is undecided. Best effort: (None, False) on error."""
     try:
         from PIL import Image
 
@@ -178,19 +181,29 @@ def _orientation_and_thumbnail(filepath: str):
         return None, False
 
 
-def inspect_metadata(filepath: str) -> dict:
+def inspect_metadata(filepath: str, allowed_roots=None) -> dict:
     """Read-only metadata report for one JPEG or PNG file.
 
-    Raises ValueError for other formats and FileNotFoundError for a missing
-    file. A corrupted file still gets a report: its integrity result says
-    so, export_ready is False, and a later export must produce no output
-    for it. This function never writes to the source or anywhere else.
+    Raises ValueError for other formats and for a path outside
+    allowed_roots, and FileNotFoundError for a missing file. The path is
+    resolved and checked against allowed_roots here, at the file-open
+    boundary, so a symlink or ".." cannot step outside a scanned folder
+    even if a caller forgets its own guard. A corrupted file still gets a
+    report: its integrity result says so, export_ready is False, and a
+    later export must produce no output for it. This function never
+    writes to the source or anywhere else.
     """
     ext = Path(filepath).suffix.lower()
     if ext not in JPEG_EXTS and ext not in PNG_EXTS:
         raise ValueError("Metadata report supports JPEG and PNG only")
-    if not os.path.isfile(filepath):
+    real = os.path.realpath(filepath)
+    if allowed_roots is not None:
+        roots = [os.path.realpath(root) for root in allowed_roots]
+        if not any(os.path.commonpath([real, root]) == root for root in roots):
+            raise ValueError("Path is outside the scanned folders")
+    if not os.path.isfile(real):
         raise FileNotFoundError(filepath)
+    filepath = real
 
     with open(filepath, "rb") as f:
         data = f.read()
@@ -209,12 +222,21 @@ def inspect_metadata(filepath: str) -> dict:
                 "value": f"{fields['gps_lat']}, {fields['gps_lng']}",
                 "category": "location",
                 "removable": True,
+                "scrub": "remove",
             }
         )
     for key, label, category in _FIELD_ROWS:
         value = fields.get(key)
         if value is not None:
-            table.append({"field": label, "value": value, "category": category, "removable": True})
+            table.append(
+                {
+                    "field": label,
+                    "value": value,
+                    "category": category,
+                    "removable": True,
+                    "scrub": "remove",
+                }
+            )
     if orientation not in (None, 1):
         table.append(
             {
@@ -222,6 +244,7 @@ def inspect_metadata(filepath: str) -> dict:
                 "value": orientation,
                 "category": "display",
                 "removable": False,
+                "scrub": "undecided",
             }
         )
     if fields.get("width") and fields.get("height"):
@@ -231,6 +254,7 @@ def inspect_metadata(filepath: str) -> dict:
                 "value": f"{fields['width']} x {fields['height']}",
                 "category": "display",
                 "removable": False,
+                "scrub": "keep",
             }
         )
 
@@ -256,8 +280,7 @@ def inspect_metadata(filepath: str) -> dict:
         "would_remove": [f"{c['name']} ({c['kind']}, {c['bytes']} bytes)" for c in removable],
         "would_keep": [
             "Image data, unchanged",
-            "Display data such as the ICC profile and orientation, so the "
-            "copy still displays as the original does",
+            "Display data such as the ICC profile, so the copy still displays as the original does",
         ],
         "limits": LIMITS,
     }

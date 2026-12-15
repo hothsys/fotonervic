@@ -504,7 +504,7 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         if not filepath or not os.path.isfile(filepath):
             return self._send_json({"error": "File not found"}, 404)
         try:
-            self._send_json(inspect_metadata(filepath))
+            self._send_json(inspect_metadata(filepath, allowed_roots=SCANNED_ROOTS))
         except ValueError as e:
             self._send_json({"error": str(e)}, 400)
 
