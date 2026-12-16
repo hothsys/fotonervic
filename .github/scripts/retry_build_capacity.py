@@ -137,9 +137,13 @@ def retry(api, event):
     try:
         status = api.request(f"{path}/rerun-failed-jobs", method="POST")
     except (OSError, ValueError):
-        raise RetryUnconfirmed("Retry response not confirmed; inspect the run, do not repeat blindly.") from None
+        raise RetryUnconfirmed(
+            "Retry response not confirmed; inspect the run, do not repeat blindly."
+        ) from None
     if status != 201:
-        raise RetryUnconfirmed("Retry response not confirmed; inspect the run, do not repeat blindly.")
+        raise RetryUnconfirmed(
+            "Retry response not confirmed; inspect the run, do not repeat blindly."
+        )
     return "Accepted: one retry request for the original Build."
 
 

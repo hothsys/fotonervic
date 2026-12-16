@@ -16,9 +16,17 @@ ANNOTATIONS = f"{ROOT}/check-runs/7/annotations?per_page=100&page="
 def build(**changes):
     return dict(
         dict(
-            id=42, name="Build", path=BUILD, event="push", head_branch="main",
-            status="completed", conclusion="failure", run_attempt=1, head_sha=SHA,
-            repository={"full_name": REPO}, head_repository={"full_name": REPO},
+            id=42,
+            name="Build",
+            path=BUILD,
+            event="push",
+            head_branch="main",
+            status="completed",
+            conclusion="failure",
+            run_attempt=1,
+            head_sha=SHA,
+            repository={"full_name": REPO},
+            head_repository={"full_name": REPO},
         ),
         **changes,
     )
@@ -27,8 +35,14 @@ def build(**changes):
 def job(**changes):
     return dict(
         dict(
-            id=7, status="completed", conclusion="cancelled", runner_id=0,
-            steps=[], labels=["macos-latest"], head_sha=SHA, check_run_url=f"{API}{ROOT}/check-runs/7",
+            id=7,
+            status="completed",
+            conclusion="cancelled",
+            runner_id=0,
+            steps=[],
+            labels=["macos-latest"],
+            head_sha=SHA,
+            check_run_url=f"{API}{ROOT}/check-runs/7",
         ),
         **changes,
     )
@@ -73,10 +87,13 @@ class Retry(unittest.TestCase):
 
     def test_wrong_workflow_event_repo_branch_and_attempt(self):
         for change in [
-            {"name": "Tests"}, {"path": ".github/workflows/other.yml"},
-            {"event": "workflow_dispatch"}, {"head_branch": "v1.2.3"},
+            {"name": "Tests"},
+            {"path": ".github/workflows/other.yml"},
+            {"event": "workflow_dispatch"},
+            {"head_branch": "v1.2.3"},
             {"head_repository": {"full_name": "other/fotonervic"}},
-            {"run_attempt": 2}, {"conclusion": "cancelled"},
+            {"run_attempt": 2},
+            {"conclusion": "cancelled"},
         ]:
             with self.subTest(change=change):
                 self.no_retry(**change)
@@ -84,7 +101,9 @@ class Retry(unittest.TestCase):
     def test_cancelled_job_requires_explicit_failure_annotation(self):
         self.api.reads[ANNOTATIONS + "1"] = [{"annotation_level": "notice", "message": NO_RUNNER}]
         self.no_retry()
-        self.api.reads[ANNOTATIONS + "1"] = [{"annotation_level": "failure", "message": "Cancelled"}]
+        self.api.reads[ANNOTATIONS + "1"] = [
+            {"annotation_level": "failure", "message": "Cancelled"}
+        ]
         self.no_retry()
 
     def test_real_failure_or_acquired_runner_not_retried(self):
@@ -96,14 +115,20 @@ class Retry(unittest.TestCase):
         self.no_retry()
 
     def test_failed_job_on_later_page_blocks_retry(self):
-        self.api.reads[JOBS + "1"] = {"total_count": 101, "jobs": [
-            job(), *(job(id=i, conclusion="success") for i in range(10, 109))
-        ]}
-        self.api.reads[JOBS + "2"] = {"total_count": 101, "jobs": [job(id=109, conclusion="failure")]}
+        self.api.reads[JOBS + "1"] = {
+            "total_count": 101,
+            "jobs": [job(), *(job(id=i, conclusion="success") for i in range(10, 109))],
+        }
+        self.api.reads[JOBS + "2"] = {
+            "total_count": 101,
+            "jobs": [job(id=109, conclusion="failure")],
+        }
         self.no_retry()
 
     def test_annotation_on_later_page_is_visible(self):
-        self.api.reads[ANNOTATIONS + "1"] = [{"annotation_level": "notice", "message": "Other"}] * 100
+        self.api.reads[ANNOTATIONS + "1"] = [
+            {"annotation_level": "notice", "message": "Other"}
+        ] * 100
         self.api.reads[ANNOTATIONS + "2"] = [{"annotation_level": "failure", "message": NO_RUNNER}]
         self.assertIn("Accepted", self.run_retry())
 
