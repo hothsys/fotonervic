@@ -29,5 +29,5 @@ jobs:
         RELEASE-README.md
       test-command: ".venv/bin/pip install pytest && .venv/bin/python -m pytest tests -q"
       build-command: "sh launcher/build-app.sh"
-      runs-on: macos-latest
+      runs-on: macos-15-intel
 
