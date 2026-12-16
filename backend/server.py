@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -33,6 +34,7 @@ from backend.metadata_export import (
     scrub_snapshot,
     write_new_copy,
 )
+from backend.metadata_report import ReportSelections, inspect_metadata
 from backend.preview import clear_preview_cache, get_preview
 from backend.repair import salvage_jpeg
 from backend.scan import count_media_gen, count_state, scan_directory_gen, scan_state
@@ -78,6 +80,7 @@ def _is_under_scanned_root(path):
 # refused with 413 instead of being read.
 MAX_JSON_BODY = 1_048_576
 _EXPORT_DESTINATIONS = ExportDestinations()
+_REPORT_SELECTIONS = ReportSelections()
 _EXPORT_LOCK = threading.Lock()
 
 # ─── HTTP server ──────────────────────────────────────────────────────────────
@@ -257,6 +260,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
                 self._handle_count()
             elif path == "/api/integrity":
                 self._handle_integrity()
+            elif path == "/api/metadata-report":
+                self._handle_metadata_report()
             elif path == "/api/quality-model":
                 self._send_json(quality_model_status())
             elif path == "/api/exiftool":
@@ -462,6 +467,7 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         _register_root(root_dir)
 
         cancel = _start_job(exif_state)
+        scan = _REPORT_SELECTIONS.begin_scan()
         results = exif_state["results"]
 
         self.send_response(200)
@@ -474,6 +480,9 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         try:
             for event in exif_scan_gen(root_dir, cancel):
                 if event.get("type") == "exif_result":
+                    token = _REPORT_SELECTIONS.remember(event.get("filepath", ""), scan)
+                    if token:
+                        event["metadata_report_token"] = token
                     results.append(event)
                 line = f"data: {json.dumps(event, default=str)}\n\n"
                 self.wfile.write(line.encode())
@@ -491,6 +500,26 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         if not filepath or not os.path.isfile(filepath):
             return self._send_json({"error": "File not found"}, 404)
         self._send_json({"path": filepath, **check_integrity(filepath)})
+
+    def _handle_metadata_report(self):
+        """Report-only metadata inspection for one scanned JPEG/PNG file:
+        GET /api/metadata-report with the scan-issued token in the
+        X-Fotonervic-Report header, never in the URL, so it cannot land
+        in the request log. The token is bound to that file's identity;
+        no caller path is accepted. Reads the file once, writes nothing."""
+        token = self.headers.get("X-Fotonervic-Report", "").strip()
+        selection = _REPORT_SELECTIONS.claim(token)
+        if selection is None:
+            return self._send_json({"error": "Run Exif Info again to report on this photo"}, 400)
+        filepath, identity = selection
+        try:
+            self._send_json(inspect_metadata(filepath, [os.path.dirname(filepath)], identity))
+        except FileNotFoundError:
+            self._send_json({"error": "File not found"}, 404)
+        except ValueError as e:
+            self._send_json({"error": str(e)}, 400)
+        except OSError:
+            self._send_json({"error": "File not found"}, 404)
 
     def _handle_count(self):
         root_dir = self._query_params().get("dir", [""])[0].strip()
@@ -868,5 +897,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
             pass
 
     def log_message(self, format, *args):
-        # The standard access log, and send_error's messages: DEBUG only
-        log.debug(f"{self.address_string()} {format % args}")
+        # The standard access log, and send_error's messages: DEBUG only.
+        # Redact any capability that still arrives in a query string, so a
+        # token can never be replayed from the log.
+        message = re.sub(r"([?&]token=)[^&\s\"']+", r"\1<redacted>", format % args)
+        log.debug(f"{self.address_string()} {message}")
