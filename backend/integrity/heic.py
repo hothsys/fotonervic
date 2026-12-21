@@ -3,6 +3,8 @@
 import os
 import struct
 
+from backend.pilflag import flag_lock
+
 # ─── HEIC / HEIF checker ──────────────────────────────────────────────────────
 
 # Coded image item types in a HEIF container (iPhones store a grid of 'hvc1' tiles)
@@ -129,11 +131,6 @@ def _read_heif_structure(stream, file_size):
     return result
 
 
-def _parse_heif_structure(filepath: str):
-    with open(filepath, "rb") as stream:
-        return _read_heif_structure(stream, os.fstat(stream.fileno()).st_size)
-
-
 def _heif_structure_issue(heif, file_size):
     if not file_size:
         return "empty", "File is empty (0 bytes)"
@@ -156,12 +153,13 @@ def _heif_structure_issue(heif, file_size):
     return None
 
 
-def check_heic(filepath: str):
+def check_heic(stream):
+    """Check container bounds and pixels on one already-validated file."""
     try:
-        file_size = os.path.getsize(filepath)
+        file_size = os.fstat(stream.fileno()).st_size
         # libheif can decode a grid with missing tiles, filling them with a solid color.
         # Check container bounds first rather than relying on decoding alone.
-        issue = _heif_structure_issue(_parse_heif_structure(filepath), file_size)
+        issue = _heif_structure_issue(_read_heif_structure(stream, file_size), file_size)
         if issue:
             return issue
 
@@ -173,10 +171,16 @@ def check_heic(filepath: str):
             pass  # plain PIL may still have HEIF support
 
         try:
-            from PIL import Image
+            from PIL import Image, ImageFile
 
-            img = Image.open(filepath)
-            img.load()
+            stream.seek(0)
+            with flag_lock:
+                if ImageFile.LOAD_TRUNCATED_IMAGES:
+                    return "error", "A strict image check is unavailable"
+                with Image.open(stream) as img:
+                    if img.format not in {"HEIF", "HEIC"}:
+                        return "corrupt", "Image format does not match its HEIC/HEIF extension"
+                    img.load()
             return "ok", None
         except Exception as e:
             err_lower = str(e).lower()

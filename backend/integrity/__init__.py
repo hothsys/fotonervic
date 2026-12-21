@@ -15,6 +15,7 @@ from backend.integrity.jpeg import check_jpeg
 from backend.integrity.png import check_png
 from backend.integrity.raw import check_raw
 from backend.integrity.video import check_video
+from backend.scan_boundary import open_scanned_file
 
 # ─── Dispatcher ───────────────────────────────────────────────────────────────
 
@@ -120,18 +121,18 @@ def _check_raw_isolated(filepath: str):
             solo.shutdown(wait=False)
 
 
-def check_integrity(filepath: str) -> dict:
+def check_integrity(filepath: str, *, allowed_roots=()) -> dict:
     """The file integrity check (what Scan Directory reports), as a dict so
     scans can merge it into their results. integrity is 'ok', 'partial',
     'corrupt', 'exif_only', 'empty', 'error', or 'unsupported' (couldn't be
     checked, e.g. HEIC without pillow-heif); integrity_reason explains it.
     It fully decodes the file (including RAW sensor data), so it's the slow
     part of any scan that uses it."""
-    status, reason = check_image(filepath)
+    status, reason = check_image(filepath, allowed_roots=allowed_roots)
     return {"integrity": status, "integrity_reason": reason}
 
 
-def check_image(filepath: str):
+def check_image(filepath: str, *, allowed_roots=()):
     ext = Path(filepath).suffix.lower()
     if ext in VIDEO_EXTS:
         return check_video(filepath)
@@ -140,7 +141,11 @@ def check_image(filepath: str):
     elif ext in PNG_EXTS:
         return check_png(filepath)
     elif ext in HEIC_EXTS:
-        return check_heic(filepath)
+        try:
+            with open_scanned_file(filepath, allowed_roots) as stream:
+                return check_heic(stream)
+        except (OSError, ValueError, RuntimeError):
+            return "error", "HEIC/HEIF file could not be opened safely inside the scanned folders"
     elif ext in RAW_EXTS:
         return _check_raw_isolated(filepath)
     else:

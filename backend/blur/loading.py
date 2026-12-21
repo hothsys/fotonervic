@@ -80,7 +80,7 @@ def _load_working_image_with_source(filepath: str):
             except ImportError:
                 pass
         img = Image.open(filepath)
-        orientation = _image_orientation(img, filepath)
+        orientation = _image_orientation(img)
     img.draft("RGB", (BLUR_WORK_SIZE, BLUR_WORK_SIZE))  # fast DCT-domain downscale for JPEGs
     img = img.convert("RGB")
     img.thumbnail((BLUR_WORK_SIZE, BLUR_WORK_SIZE), Image.LANCZOS)

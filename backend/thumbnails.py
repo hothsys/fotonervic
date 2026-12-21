@@ -72,7 +72,7 @@ def _generate_thumbnail(filepath: str) -> bytes | None:
 
             if img is None:
                 img = Image.open(filepath)
-                orientation = _image_orientation(img, filepath)
+                orientation = _image_orientation(img)
 
             # Shrink first (fast JPEG draft decode), then rotate. The saved
             # thumbnail carries no EXIF, so the browser can't rotate it for us.

@@ -10,9 +10,10 @@ from pathlib import Path
 from backend.exiftool import read_metadata
 from backend.formats import HEIC_EXTS, RAW_EXTS, SUPPORTED_EXTENSIONS, VIDEO_EXTS
 from backend.integrity import check_integrity
-from backend.integrity.heic import _parse_heif_structure
+from backend.integrity.heic import _read_heif_structure
 from backend.jobs import log_scan, run_in_threads
 from backend.pilflag import truncated_images_allowed
+from backend.scan_boundary import scan_candidate
 
 # ─── EXIF extraction ──────────────────────────────────────────────────────────
 # Metadata is read by ExifTool (backend/exiftool.py). The functions below are
@@ -219,7 +220,7 @@ def _apply_orientation(img, orientation):
     return img.transpose(method) if method is not None else img
 
 
-def _image_orientation(img, filepath: str):
+def _image_orientation(img):
     """EXIF Orientation for an opened image, accounting for pillow-heif.
 
     pillow-heif resets the EXIF tag to 1 (moving the real value to
@@ -230,9 +231,17 @@ def _image_orientation(img, filepath: str):
     """
     orientation = img.getexif().get(_TAG_ORIENTATION)
     if orientation in (None, 1) and img.info.get("original_orientation") not in (None, 1):
-        heif = _parse_heif_structure(filepath)
-        if heif is not None and not heif["has_transform"]:
-            orientation = img.info["original_orientation"]
+        # Reuse the file Pillow already opened; never reopen a mutable name.
+        stream = getattr(img, "fp", None)
+        if stream is not None:
+            pos = stream.tell()
+            try:
+                size = stream.seek(0, os.SEEK_END)
+                heif = _read_heif_structure(stream, size)
+                if heif is not None and not heif["has_transform"]:
+                    orientation = img.info["original_orientation"]
+            finally:
+                stream.seek(pos)
     return orientation
 
 
@@ -412,7 +421,7 @@ def extract_exif(filepath: str) -> dict:
             try:
                 with Image.open(filepath) as img:
                     img_w, img_h = img.size
-                    if _image_orientation(img, filepath) in (5, 6, 7, 8):
+                    if _image_orientation(img) in (5, 6, 7, 8):
                         img_w, img_h = img_h, img_w  # report as displayed, not as stored
                     if not by_exiftool:
                         builtin(_extract_pillow_exif(img))
@@ -472,7 +481,7 @@ def exif_scan_gen(root_dir: str, cancel: threading.Event):
             return
         dirs.sort()
         for f in sorted(files):
-            if Path(f).suffix.lower() in SUPPORTED_EXTENSIONS:
+            if Path(f).suffix.lower() in SUPPORTED_EXTENSIONS and scan_candidate(root, dp, f):
                 all_files.append((dp, f))
 
     total = len(all_files)
@@ -482,16 +491,21 @@ def exif_scan_gen(root_dir: str, cancel: threading.Event):
     start = time.time()
 
     def _exif_worker(dp, fname):
-        filepath = os.path.join(dp, fname)
+        filepath = scan_candidate(root, dp, fname)
+        if filepath is None:
+            return None
         file_size = 0
         with contextlib.suppress(OSError):
             file_size = os.path.getsize(filepath)
         exif = extract_exif(filepath)
-        exif.update(check_integrity(filepath))
+        exif.update(check_integrity(filepath, allowed_roots=(root,)))
         return dp, fname, filepath, file_size, exif
 
     # Check files on a pool of worker threads, kept busy (backend/jobs.py)
-    for dp, fname, filepath, file_size, exif in run_in_threads(_exif_worker, all_files, cancel):
+    for result in run_in_threads(_exif_worker, all_files, cancel):
+        if result is None:
+            continue
+        dp, fname, filepath, file_size, exif = result
         if cancel.is_set():
             yield {"type": "cancelled", "scanned": scanned}
             return

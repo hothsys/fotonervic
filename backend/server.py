@@ -38,6 +38,7 @@ from backend.metadata_report import ReportSelections, inspect_metadata
 from backend.preview import clear_preview_cache, get_preview
 from backend.repair import salvage_jpeg
 from backend.scan import count_media_gen, count_state, scan_directory_gen, scan_state
+from backend.scan_boundary import resolved_scan_file
 from backend.thumbnails import (
     _THUMBNAIL_CACHE_MAX,
     _generate_thumbnail,
@@ -495,11 +496,18 @@ class ScannerHandler(SimpleHTTPRequestHandler):
     def _handle_integrity(self):
         """Integrity check for one file: GET /api/integrity?path=..."""
         filepath = self._query_params().get("path", [""])[0].strip()
-        if filepath and not _is_under_scanned_root(filepath):
-            return self._send_json({"error": "Path is outside the scanned folders"}, 400)
-        if not filepath or not os.path.isfile(filepath):
+        if not filepath:
             return self._send_json({"error": "File not found"}, 404)
-        self._send_json({"path": filepath, **check_integrity(filepath)})
+        roots = tuple(SCANNED_ROOTS)
+        try:
+            resolved = resolved_scan_file(filepath, roots)
+        except (ValueError, RuntimeError):
+            return self._send_json(
+                {"error": "Choose a regular file inside the scanned folders"}, 400
+            )
+        except OSError:
+            return self._send_json({"error": "File not found"}, 404)
+        self._send_json({"path": filepath, **check_integrity(str(resolved), allowed_roots=roots)})
 
     def _handle_metadata_report(self):
         """Report-only metadata inspection for one scanned JPEG, PNG, or HEIC/HEIF:

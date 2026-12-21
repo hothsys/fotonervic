@@ -10,6 +10,7 @@ from backend.blur.score import measure_blur
 from backend.formats import SUPPORTED_EXTENSIONS, VIDEO_EXTS
 from backend.integrity import check_integrity
 from backend.jobs import log_scan, run_in_threads
+from backend.scan_boundary import scan_candidate
 
 BLUR_IMAGE_EXTS = SUPPORTED_EXTENSIONS - VIDEO_EXTS
 
@@ -40,7 +41,7 @@ def blur_scan_gen(root_dir: str, cancel: threading.Event):
             return
         dirs.sort()
         for f in sorted(files):
-            if Path(f).suffix.lower() in BLUR_IMAGE_EXTS:
+            if Path(f).suffix.lower() in BLUR_IMAGE_EXTS and scan_candidate(root, dp, f):
                 all_files.append((dp, f))
 
     total = len(all_files)
@@ -50,18 +51,23 @@ def blur_scan_gen(root_dir: str, cancel: threading.Event):
     start = time.time()
 
     def _blur_worker(dp, fname):
-        filepath = os.path.join(dp, fname)
+        filepath = scan_candidate(root, dp, fname)
+        if filepath is None:
+            return None
         file_size = 0
         with contextlib.suppress(OSError):
             file_size = os.path.getsize(filepath)
         # Integrity check too: a damaged file can still score as sharp, e.g. a
         # RAW whose embedded preview survived while its sensor data didn't
         blur = measure_blur(filepath)
-        blur.update(check_integrity(filepath))
+        blur.update(check_integrity(filepath, allowed_roots=(root,)))
         return dp, fname, filepath, file_size, blur
 
     # Check files on a pool of worker threads, kept busy (backend/jobs.py)
-    for dp, fname, filepath, file_size, blur in run_in_threads(_blur_worker, all_files, cancel):
+    for result in run_in_threads(_blur_worker, all_files, cancel):
+        if result is None:
+            continue
+        dp, fname, filepath, file_size, blur = result
         if cancel.is_set():
             yield {"type": "cancelled", "scanned": scanned}
             return

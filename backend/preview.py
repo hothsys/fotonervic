@@ -100,7 +100,7 @@ def _resolve_source(filepath: str) -> dict:
         except ImportError:
             pass
     img = Image.open(filepath)
-    orientation = _image_orientation(img, filepath)
+    orientation = _image_orientation(img)
     return {
         "kind": "file",
         "path": filepath,

@@ -10,6 +10,7 @@ from pathlib import Path
 from backend.formats import RAW_EXTS, SUPPORTED_EXTENSIONS, VIDEO_EXTS
 from backend.integrity import check_integrity
 from backend.jobs import log_scan, run_in_threads
+from backend.scan_boundary import scan_candidate
 from backend.tiff import _has_usable_preview
 
 scan_state = {
@@ -42,7 +43,7 @@ def scan_directory_gen(root_dir: str, cancel: threading.Event):
             return
         dirs.sort()
         for f in sorted(files):
-            if Path(f).suffix.lower() in SUPPORTED_EXTENSIONS:
+            if Path(f).suffix.lower() in SUPPORTED_EXTENSIONS and scan_candidate(root, dp, f):
                 all_files.append((dp, f))
 
     total = len(all_files)
@@ -54,11 +55,13 @@ def scan_directory_gen(root_dir: str, cancel: threading.Event):
 
     def _check_worker(dp, fname):
         """Run check_image in a worker thread."""
-        filepath = os.path.join(dp, fname)
+        filepath = scan_candidate(root, dp, fname)
+        if filepath is None:
+            return None
         file_size = 0
         with contextlib.suppress(OSError):
             file_size = os.path.getsize(filepath)
-        result = check_integrity(filepath)
+        result = check_integrity(filepath, allowed_roots=(root,))
         status, reason = result["integrity"], result["integrity_reason"]
         # For damaged RAW files, whether Export Preview has anything to export
         has_preview = None
@@ -67,9 +70,10 @@ def scan_directory_gen(root_dir: str, cancel: threading.Event):
         return dp, fname, filepath, file_size, status, reason, has_preview
 
     # Check files on a pool of worker threads, kept busy (backend/jobs.py)
-    for dp, fname, filepath, file_size, status, reason, has_preview in run_in_threads(
-        _check_worker, all_files, cancel
-    ):
+    for result in run_in_threads(_check_worker, all_files, cancel):
+        if result is None:
+            continue
+        dp, fname, filepath, file_size, status, reason, has_preview = result
         if cancel.is_set():
             yield {"type": "cancelled", "scanned": scanned, "issues": issues}
             return
@@ -130,7 +134,7 @@ COUNT_PROGRESS_INTERVAL = 0.25  # seconds between running-total events
 
 
 def count_media_gen(root_dir: str, cancel: threading.Event):
-    root = Path(root_dir).expanduser()
+    root = Path(root_dir).expanduser().resolve()
     if not root.exists():
         yield {"type": "error", "reason": "not_found"}
         return
@@ -146,6 +150,8 @@ def count_media_gen(root_dir: str, cancel: threading.Event):
         folders += 1
         for f in files:
             ext = Path(f).suffix.lower()
+            if ext not in SUPPORTED_EXTENSIONS or not scan_candidate(root, _dp, f):
+                continue
             if ext in VIDEO_EXTS:
                 videos += 1
             elif ext in SUPPORTED_EXTENSIONS:

@@ -27,9 +27,13 @@ from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 from PIL.TiffImagePlugin import IFDRational
 
-from backend import metadata_report, server
+from backend import metadata_report, scan_boundary, server
+from backend.blur.scan import blur_scan_gen
+from backend.exif import exif_scan_gen
 from backend.metadata_report import ReportSelections
 from backend.metadata_report import inspect_metadata as _inspect_metadata
+from backend.scan import count_media_gen, scan_directory_gen
+from backend.scan_boundary import open_scanned_file, scan_candidate
 from backend.server import AppServer, ScannerHandler
 
 
@@ -250,6 +254,54 @@ class MetadataReportTest(unittest.TestCase):
             inspect_metadata(str(path))
             self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), before)
             self.assertEqual(sorted(p.name for p in self.dir.iterdir()), listing_before)
+
+
+class HeifScanBoundaryTest(unittest.TestCase):
+    @requires_heif
+    def test_regular_heic_is_scanned_and_file_link_is_not_a_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = base / "selected"
+            root.mkdir()
+            regular = _heic(root / "regular.heic")
+            other = _heic(base / "other.heic")
+            link = root / "linked.heic"
+            link.symlink_to(other)
+
+            self.assertEqual(scan_candidate(root, root, regular.name), str(regular))
+            self.assertIsNone(scan_candidate(root, root, link.name))
+            self.assertEqual(list(count_media_gen(str(root), threading.Event()))[-1]["photos"], 1)
+            for scan in (exif_scan_gen, scan_directory_gen, blur_scan_gen):
+                with self.subTest(scan=scan.__name__):
+                    events = list(scan(str(root), threading.Event()))
+                    self.assertEqual([e["total"] for e in events if e["type"] == "total"], [1])
+                    self.assertEqual(
+                        [e["file"] for e in events if e["type"] == "scanning"], [regular.name]
+                    )
+                    self.assertEqual([e["scanned"] for e in events if e["type"] == "complete"], [1])
+                    self.assertFalse(any(e["type"] in {"error", "issue"} for e in events))
+                    results = [e for e in events if e["type"] in {"exif_result", "blur_result"}]
+                    self.assertTrue(all(e["integrity"] == "ok" for e in results))
+            self.assertEqual(set(root.iterdir()), {regular, link})
+
+    def test_checked_reader_accepts_a_regular_file_only_under_its_selected_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = base / "selected"
+            root.mkdir()
+            regular = root / "regular.heic"
+            regular.write_bytes(b"synthetic bytes")
+            for descriptor_walk in (True, False):
+                if descriptor_walk and not scan_boundary._DESCRIPTOR_WALK:
+                    continue
+                with (
+                    self.subTest(descriptor_walk=descriptor_walk),
+                    mock.patch.object(scan_boundary, "_DESCRIPTOR_WALK", descriptor_walk),
+                    open_scanned_file(regular, (root,)) as stream,
+                ):
+                    self.assertEqual(stream.read(), b"synthetic bytes")
+            with self.assertRaises(ValueError), open_scanned_file(regular, ()):
+                self.fail("a reader without a scanned root must not be opened")
 
 
 class MetadataReportRouteTest(unittest.TestCase):
