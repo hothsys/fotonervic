@@ -12,6 +12,7 @@ import hashlib
 import http.client
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -319,6 +320,31 @@ class HeifScanBoundaryTest(unittest.TestCase):
             ):
                 self.fail("the candidate must stay inside the original selected folder")
 
+    def test_checked_reader_canonicalizes_only_the_parent_of_the_selected_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            album = root / "album"
+            album.mkdir()
+            file = album / "regular.heic"
+            file.write_bytes(b"synthetic bytes")
+            alias = root / "saved-album"
+            alias.symlink_to(album, target_is_directory=True)
+            requested = alias / file.name
+            original_resolve = Path.resolve
+            resolved = []
+
+            def track(path, *args, **kwargs):
+                resolved.append(path)
+                return original_resolve(path, *args, **kwargs)
+
+            with (
+                mock.patch.object(Path, "resolve", new=track),
+                open_scanned_file(requested, (root,)) as stream,
+            ):
+                self.assertEqual(stream.read(), b"synthetic bytes")
+            self.assertIn(alias, resolved)
+            self.assertNotIn(requested, resolved)
+
     def test_checked_reader_accepts_a_regular_file_only_under_its_selected_root(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
@@ -355,10 +381,15 @@ class MetadataReportRouteTest(unittest.TestCase):
         cls.server.server_close()
 
     @requires_heif
-    def test_single_file_integrity_keeps_existing_response_and_refuses_foreign_paths(self):
+    def test_registered_saved_scan_keeps_existing_integrity_without_enumeration(self):
         with (
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.object(server, "SCANNED_ROOTS", set()),
+            mock.patch.object(server, "scan_directory_gen") as scan,
+            mock.patch.object(server, "exif_scan_gen") as exif_scan,
+            mock.patch.object(server, "count_media_gen") as count_media,
+            mock.patch.object(Path, "iterdir", side_effect=AssertionError("no folder enumeration")),
+            mock.patch.object(os, "scandir", side_effect=AssertionError("no folder enumeration")),
         ):
             base = Path(tmp).resolve()
             root = base / "selected"
@@ -382,6 +413,9 @@ class MetadataReportRouteTest(unittest.TestCase):
                         )
                         self.assertEqual(status, 400)
                 check.assert_not_called()
+            scan.assert_not_called()
+            exif_scan.assert_not_called()
+            count_media.assert_not_called()
 
     def request(self, method, path, payload=None, extra_headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)

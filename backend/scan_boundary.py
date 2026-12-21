@@ -25,20 +25,27 @@ def _scan_location(filepath, roots):
     )
     if selected is None:
         raise ValueError("Path is outside the scanned folders")
-    if requested.is_symlink():
-        raise ValueError("Choose a regular file inside the scanned folders")
-    resolved = requested.resolve()
-    if not resolved.is_relative_to(selected):
-        raise ValueError("Path is outside the scanned folders")
-    relative = resolved.relative_to(selected)
-    if not relative.parts or not resolved.is_file():
+    if requested == selected:
         raise FileNotFoundError(filepath)
-    return selected, relative
+    # Resolve only the parent. The leaf is never resolved or followed while
+    # checking its kind, even if it changed since the caller listed it.
+    parent = requested.parent.resolve()
+    if not parent.is_relative_to(selected):
+        raise ValueError("Path is outside the scanned folders")
+    relative = parent.relative_to(selected) / requested.name
+    entry = (selected / relative).stat(follow_symlinks=False)
+    if stat.S_ISLNK(entry.st_mode) or (
+        getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        raise ValueError("Choose a regular file inside the scanned folders")
+    if not stat.S_ISREG(entry.st_mode):
+        raise FileNotFoundError(filepath)
+    return selected, relative, entry
 
 
 def resolved_scan_file(filepath, roots):
     """Return the canonical regular file under a selected root, without file links."""
-    root, relative = _scan_location(filepath, roots)
+    root, relative, _ = _scan_location(filepath, roots)
     return root / relative
 
 
@@ -67,28 +74,27 @@ def _open_relative_file(root_fd, relative, flags):
 @contextmanager
 def open_scanned_file(filepath, roots):
     """Keep the same checked descriptor for the full metadata/integrity read."""
-    root, relative = _scan_location(filepath, roots)
+    root, relative, expected = _scan_location(filepath, roots)
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    expected = None
+    if not _DESCRIPTOR_WALK and not expected.st_ino:
+        raise ValueError("Could not confirm the scanned file's identity")
     if _DESCRIPTOR_WALK:
         with _open_absolute_folder(str(root)) as root_fd:
             fd = _open_relative_file(root_fd, relative, flags)
     else:
-        # Windows does not expose directory-relative open. Check the file's
-        # identity and location before passing the opened handle to a reader.
-        resolved = root / relative
-        expected = resolved.lstat()
-        if not stat.S_ISREG(expected.st_mode) or not expected.st_ino:
-            raise ValueError("Could not confirm the scanned file's identity")
-        fd = os.open(resolved, flags)
+        # Windows does not expose directory-relative open. Confirm location
+        # and identity again below before making the stream available.
+        fd = os.open(root / relative, flags)
     with os.fdopen(fd, "rb") as stream:
         actual = os.fstat(stream.fileno())
         if not stat.S_ISREG(actual.st_mode) or (
-            expected is not None
-            and (
-                not os.path.samestat(expected, actual)
-                or _scan_location(resolved, (root,)) != (root, relative)
-            )
+            expected.st_ino and not os.path.samestat(expected, actual)
         ):
             raise ValueError("Could not confirm the scanned file's identity")
+        if not _DESCRIPTOR_WALK:
+            current_root, current_path, current = _scan_location(root / relative, (root,))
+            if (current_root, current_path) != (root, relative) or not os.path.samestat(
+                current, actual
+            ):
+                raise ValueError("Could not confirm the scanned file's identity")
         yield stream
