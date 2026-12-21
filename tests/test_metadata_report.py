@@ -284,6 +284,41 @@ class HeifScanBoundaryTest(unittest.TestCase):
                     self.assertTrue(all(e["integrity"] == "ok" for e in results))
             self.assertEqual(set(root.iterdir()), {regular, link})
 
+    @unittest.skipUnless(scan_boundary._DESCRIPTOR_WALK, "requires descriptor-relative open")
+    def test_checked_reader_anchors_nested_open_at_the_selected_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "selected"
+            nested = root / "album"
+            nested.mkdir(parents=True)
+            file = nested / "photo.heic"
+            file.write_bytes(b"synthetic bytes")
+            with (
+                mock.patch.object(
+                    scan_boundary,
+                    "_open_absolute_folder",
+                    wraps=scan_boundary._open_absolute_folder,
+                ) as open_folder,
+                open_scanned_file(file, (root,)) as stream,
+            ):
+                self.assertEqual(stream.read(), b"synthetic bytes")
+            open_folder.assert_called_once_with(str(root))
+
+    def test_checked_reader_does_not_switch_to_another_scanned_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            selected = base / "selected"
+            other = base / "other"
+            selected.mkdir()
+            other.mkdir()
+            (other / "photo.heic").write_bytes(b"synthetic bytes")
+            alias = selected / "album"
+            alias.symlink_to(other, target_is_directory=True)
+            with (
+                self.assertRaises(ValueError),
+                open_scanned_file(alias / "photo.heic", (selected, other)),
+            ):
+                self.fail("the candidate must stay inside the original selected folder")
+
     def test_checked_reader_accepts_a_regular_file_only_under_its_selected_root(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
@@ -318,6 +353,35 @@ class MetadataReportRouteTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.server.server_close()
+
+    @requires_heif
+    def test_single_file_integrity_keeps_existing_response_and_refuses_foreign_paths(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(server, "SCANNED_ROOTS", set()),
+        ):
+            base = Path(tmp).resolve()
+            root = base / "selected"
+            nested = root / "album"
+            nested.mkdir(parents=True)
+            image = _heic(nested / "photo.heic")
+            outside = _heic(base / "outside.heic")
+            alias = root / "linked.heic"
+            alias.symlink_to(outside)
+            self.assertEqual(self.request("POST", "/api/register-root", {"dir": str(root)})[0], 200)
+            status, data = self.request("GET", f"/api/integrity?path={quote(str(image))}")
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(data), {"path": str(image), "integrity": "ok", "integrity_reason": None}
+            )
+            with mock.patch("backend.server.check_integrity") as check:
+                for refused in (outside, alias):
+                    with self.subTest(path=refused):
+                        status, _ = self.request(
+                            "GET", f"/api/integrity?path={quote(str(refused))}"
+                        )
+                        self.assertEqual(status, 400)
+                check.assert_not_called()
 
     def request(self, method, path, payload=None, extra_headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
