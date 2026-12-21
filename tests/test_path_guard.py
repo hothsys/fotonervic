@@ -11,9 +11,11 @@ Stdlib unittest only. Run from the repo root: python3 -m unittest discover -s te
 import http.client
 import json
 import os
+import stat
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -187,6 +189,41 @@ class PathGuardTest(unittest.TestCase):
             opener.call_args_list,
             [mock.call(["open", "-R", str(self.inside)]), mock.call(["open", str(self.root)])],
         )
+
+    def test_reveal_uses_checked_kind_without_reopening_for_classification(self):
+        self.assertEqual(self.register(self.root), 200)
+        with (
+            mock.patch.object(server.sys, "platform", "darwin"),
+            mock.patch.object(server.os.path, "isfile", wraps=os.path.isfile) as isfile,
+            mock.patch.object(server.subprocess, "Popen") as opener,
+        ):
+            self.assertEqual(self.request("POST", "/api/reveal", {"path": str(self.inside)}), 200)
+        self.assertNotIn(mock.call(str(self.inside)), isfile.call_args_list)
+        opener.assert_called_once_with(["open", "-R", str(self.inside)])
+
+    def test_reveal_rejects_unexpected_link_metadata_before_opening(self):
+        self.assertEqual(self.register(self.root), 200)
+        path_stat = Path.stat
+
+        def checked_stat(path, *, follow_symlinks=True):
+            if path == self.inside and not follow_symlinks:
+                return types.SimpleNamespace(st_mode=stat.S_IFLNK)
+            return path_stat(path, follow_symlinks=follow_symlinks)
+
+        with (
+            mock.patch.object(Path, "stat", new=checked_stat),
+            mock.patch.object(server.subprocess, "Popen") as opener,
+        ):
+            self.assertEqual(self.request("POST", "/api/reveal", {"path": str(self.inside)}), 400)
+        opener.assert_not_called()
+
+    def test_reveal_keeps_not_found_response_for_missing_target(self):
+        self.assertEqual(self.register(self.root), 200)
+        with mock.patch.object(server.subprocess, "Popen") as opener:
+            self.assertEqual(
+                self.request("POST", "/api/reveal", {"path": str(self.root / "missing.jpg")}), 404
+            )
+        opener.assert_not_called()
 
     def test_thumbnail_and_preview_refuse_a_path_outside(self):
         self.register(self.root)

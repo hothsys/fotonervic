@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -83,7 +84,7 @@ def _is_under_scanned_root(path):
 
 
 def _resolve_reveal_target(target):
-    """Derive a checked target under the exact folder registered for this path."""
+    """Return a canonical target with its checked kind under the selected folder."""
     requested = Path(target).absolute()
     roots = {Path(root) for root in SCANNED_ROOTS.copy()}
     registered = {root: root for root in roots}
@@ -107,7 +108,19 @@ def _resolve_reveal_target(target):
         candidate = (root / relative).resolve()
     except (OSError, ValueError, RuntimeError):
         return None
-    return str(candidate) if candidate.is_relative_to(root) else None
+    if not candidate.is_relative_to(root):
+        return None
+    # Classify once, at the checked canonical path. If the leaf was replaced
+    # after canonicalization, do not follow the replacement just to check it.
+    try:
+        entry = candidate.stat(follow_symlinks=False)
+    except OSError as exc:
+        raise FileNotFoundError from exc
+    if stat.S_ISLNK(entry.st_mode) or (
+        getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        return None
+    return candidate, stat.S_ISREG(entry.st_mode)
 
 
 # Cap on JSON request bodies, in bytes. A larger Content-Length claim is
@@ -745,26 +758,24 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         target = data.get("path", "")
         if not isinstance(target, str) or not target:
             return self._send_json({"error": "Path not found"}, 404)
-        target = _resolve_reveal_target(target)
-        if target is None:
-            return self._send_json({"error": "Path is outside the scanned folders"}, 400)
-        if not os.path.exists(target):
+        try:
+            checked = _resolve_reveal_target(target)
+        except FileNotFoundError:
             return self._send_json({"error": "Path not found"}, 404)
+        if checked is None:
+            return self._send_json({"error": "Path is outside the scanned folders"}, 400)
+        path, is_file = checked
+        target = str(path)
 
         try:
             if sys.platform == "darwin":
-                if os.path.isfile(target):
-                    subprocess.Popen(["open", "-R", target])
-                else:
-                    subprocess.Popen(["open", target])
+                subprocess.Popen(["open", "-R", target] if is_file else ["open", target])
             elif sys.platform == "win32":
-                if os.path.isfile(target):
-                    subprocess.Popen(["explorer", "/select,", target])
-                else:
-                    subprocess.Popen(["explorer", target])
+                subprocess.Popen(
+                    ["explorer", "/select,", target] if is_file else ["explorer", target]
+                )
             else:
-                parent = os.path.dirname(target) if os.path.isfile(target) else target
-                subprocess.Popen(["xdg-open", parent])
+                subprocess.Popen(["xdg-open", str(path.parent) if is_file else target])
             self._send_json({"ok": True})
         except Exception as e:
             self._send_json({"error": str(e)}, 500)
