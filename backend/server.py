@@ -54,6 +54,8 @@ log = logging.getLogger(__name__)
 # restart. Roots are stored as realpaths, so a symlink or ".." cannot step out.
 
 SCANNED_ROOTS = set()
+# Remember registered aliases for Reveal from a saved scan, not arbitrary request paths.
+_REVEAL_ROOT_ALIASES = {}
 
 
 def _register_root(path):
@@ -62,6 +64,10 @@ def _register_root(path):
     if not os.path.isdir(real):
         return False
     SCANNED_ROOTS.add(real)
+    selected = Path(path).absolute()
+    canonical = Path(real)
+    if selected != canonical:
+        _REVEAL_ROOT_ALIASES[selected] = canonical
     return True
 
 
@@ -74,6 +80,34 @@ def _is_under_scanned_root(path):
         except ValueError:  # different drives or a mix of absolute and relative
             continue
     return False
+
+
+def _resolve_reveal_target(target):
+    """Derive a checked target under the exact folder registered for this path."""
+    requested = Path(target).absolute()
+    roots = {Path(root) for root in SCANNED_ROOTS.copy()}
+    registered = {root: root for root in roots}
+    registered.update(
+        (alias, root) for alias, root in _REVEAL_ROOT_ALIASES.copy().items() if root in roots
+    )
+    selected = max(
+        (path for path in registered if requested.is_relative_to(path)),
+        key=lambda path: len(path.parts),
+        default=None,
+    )
+    if selected is None:
+        return None
+    relative = requested.relative_to(selected)
+    if ".." in relative.parts:
+        return None
+    root = registered[selected]
+    try:
+        if selected != root and selected.resolve() != root:
+            return None
+        candidate = (root / relative).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return str(candidate) if candidate.is_relative_to(root) else None
 
 
 # Cap on JSON request bodies, in bytes. A larger Content-Length claim is
@@ -711,8 +745,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         target = data.get("path", "")
         if not isinstance(target, str) or not target:
             return self._send_json({"error": "Path not found"}, 404)
-        target = os.path.realpath(target)
-        if not _is_under_scanned_root(target):
+        target = _resolve_reveal_target(target)
+        if target is None:
             return self._send_json({"error": "Path is outside the scanned folders"}, 400)
         if not os.path.exists(target):
             return self._send_json({"error": "Path not found"}, 404)

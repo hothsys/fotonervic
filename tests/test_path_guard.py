@@ -41,6 +41,8 @@ class PathGuardTest(unittest.TestCase):
     def setUp(self):
         server.SCANNED_ROOTS.clear()
         self.addCleanup(server.SCANNED_ROOTS.clear)
+        server._REVEAL_ROOT_ALIASES.clear()
+        self.addCleanup(server._REVEAL_ROOT_ALIASES.clear)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name).resolve()
@@ -129,6 +131,49 @@ class PathGuardTest(unittest.TestCase):
                         self.request("POST", "/api/reveal", {"path": str(target)}), 400
                     )
             opener.assert_not_called()
+
+    def test_reveal_rejects_a_foreign_target_before_filesystem_checks(self):
+        self.assertEqual(self.register(self.root), 200)
+        with (
+            mock.patch.object(server.os.path, "realpath", wraps=os.path.realpath) as canonical,
+            mock.patch.object(server.os.path, "exists", wraps=os.path.exists) as exists,
+            mock.patch.object(server.subprocess, "Popen") as opener,
+        ):
+            self.assertEqual(self.request("POST", "/api/reveal", {"path": str(self.outside)}), 400)
+        self.assertNotIn(mock.call(str(self.outside)), canonical.call_args_list)
+        self.assertNotIn(mock.call(str(self.outside)), exists.call_args_list)
+        opener.assert_not_called()
+
+    def test_reveal_keeps_a_registered_saved_folder_alias_without_rescanning(self):
+        alias = self.root.parent / "saved-folder"
+        alias.symlink_to(self.root, target_is_directory=True)
+        self.assertEqual(self.register(alias), 200)
+        with (
+            mock.patch.object(server.sys, "platform", "darwin"),
+            mock.patch.object(server.subprocess, "Popen") as opener,
+        ):
+            self.assertEqual(self.request("POST", "/api/reveal", {"path": str(alias)}), 200)
+            self.assertEqual(
+                self.request("POST", "/api/reveal", {"path": str(alias / self.inside.name)}), 200
+            )
+        self.assertEqual(
+            opener.call_args_list,
+            [mock.call(["open", str(self.root)]), mock.call(["open", "-R", str(self.inside)])],
+        )
+
+    def test_reveal_refuses_an_alias_that_moved_after_registration(self):
+        alias = self.root.parent / "saved-folder"
+        alias.symlink_to(self.root, target_is_directory=True)
+        self.assertEqual(self.register(alias), 200)
+        alias.unlink()
+        alias.symlink_to(self.other, target_is_directory=True)
+        with (
+            mock.patch.object(server.os.path, "exists", wraps=os.path.exists) as exists,
+            mock.patch.object(server.subprocess, "Popen") as opener,
+        ):
+            self.assertEqual(self.request("POST", "/api/reveal", {"path": str(alias)}), 400)
+        self.assertNotIn(mock.call(str(self.other)), exists.call_args_list)
+        opener.assert_not_called()
 
     def test_reveal_still_opens_a_scanned_file_and_the_scanned_folder(self):
         self.assertEqual(self.register(self.root), 200)
