@@ -109,10 +109,10 @@ def _installer(uv):
         return _pip_install
 
     def install(*specs):
-        # --native-tls: use the macOS keychain, as curl does, so TLS-inspecting
-        # proxies work (uv otherwise uses its own certificate list)
+        # Use the system certificate store as curl does. This option works
+        # on uv 0.13.15 and replaces the alias removed in uv 0.14.
         return _run_installer(
-            [uv, "pip", "install", "--quiet", "--native-tls", "--python", sys.executable, *specs]
+            [uv, "pip", "install", "--quiet", "--system-certs", "--python", sys.executable, *specs]
         )
 
     return install
