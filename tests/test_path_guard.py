@@ -117,6 +117,32 @@ class PathGuardTest(unittest.TestCase):
             with self.subTest(route=route):
                 self.assertEqual(self.request("POST", route, {"filepath": str(self.outside)}), 400)
 
+    def test_reveal_refuses_unscanned_paths_before_calling_the_opener(self):
+        with mock.patch.object(server.subprocess, "Popen") as opener:
+            self.assertEqual(self.request("POST", "/api/reveal", {"path": str(self.inside)}), 400)
+            self.assertEqual(self.register(self.root), 200)
+            alias = self.root / "linked.jpg"
+            alias.symlink_to(self.outside)
+            for target in (self.outside, alias):
+                with self.subTest(path=target):
+                    self.assertEqual(
+                        self.request("POST", "/api/reveal", {"path": str(target)}), 400
+                    )
+            opener.assert_not_called()
+
+    def test_reveal_still_opens_a_scanned_file_and_the_scanned_folder(self):
+        self.assertEqual(self.register(self.root), 200)
+        with (
+            mock.patch.object(server.sys, "platform", "darwin"),
+            mock.patch.object(server.subprocess, "Popen") as opener,
+        ):
+            self.assertEqual(self.request("POST", "/api/reveal", {"path": str(self.inside)}), 200)
+            self.assertEqual(self.request("POST", "/api/reveal", {"path": str(self.root)}), 200)
+        self.assertEqual(
+            opener.call_args_list,
+            [mock.call(["open", "-R", str(self.inside)]), mock.call(["open", str(self.root)])],
+        )
+
     def test_thumbnail_and_preview_refuse_a_path_outside(self):
         self.register(self.root)
         for route in ("/api/thumbnail", "/api/preview"):

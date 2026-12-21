@@ -709,7 +709,12 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         if data is None:
             return
         target = data.get("path", "")
-        if not target or not os.path.exists(target):
+        if not isinstance(target, str) or not target:
+            return self._send_json({"error": "Path not found"}, 404)
+        target = os.path.realpath(target)
+        if not _is_under_scanned_root(target):
+            return self._send_json({"error": "Path is outside the scanned folders"}, 400)
+        if not os.path.exists(target):
             return self._send_json({"error": "Path not found"}, 404)
 
         try:
