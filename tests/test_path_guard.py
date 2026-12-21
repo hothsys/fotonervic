@@ -11,11 +11,13 @@ Stdlib unittest only. Run from the repo root: python3 -m unittest discover -s te
 import http.client
 import json
 import os
+import stat
 import sys
 import tempfile
 import threading
+import types
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest import mock
 from urllib.parse import quote
 
@@ -41,6 +43,8 @@ class PathGuardTest(unittest.TestCase):
     def setUp(self):
         server.SCANNED_ROOTS.clear()
         self.addCleanup(server.SCANNED_ROOTS.clear)
+        server._REVEAL_ROOT_ALIASES.clear()
+        self.addCleanup(server._REVEAL_ROOT_ALIASES.clear)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name).resolve()
@@ -116,6 +120,144 @@ class PathGuardTest(unittest.TestCase):
         for route in ("/api/extract-preview", "/api/repair-jpeg", "/api/salvage-image"):
             with self.subTest(route=route):
                 self.assertEqual(self.request("POST", route, {"filepath": str(self.outside)}), 400)
+
+    def test_reveal_refuses_unscanned_paths_before_calling_the_opener(self):
+        with mock.patch.object(server.subprocess, "Popen") as opener:
+            self.assertEqual(self.request("POST", "/api/reveal", {"path": str(self.inside)}), 400)
+            self.assertEqual(self.register(self.root), 200)
+            alias = self.root / "linked.jpg"
+            alias.symlink_to(self.outside)
+            for target in (self.outside, alias):
+                with self.subTest(path=target):
+                    self.assertEqual(
+                        self.request("POST", "/api/reveal", {"path": str(target)}), 400
+                    )
+            opener.assert_not_called()
+
+    def test_reveal_rejects_a_foreign_target_before_filesystem_checks(self):
+        self.assertEqual(self.register(self.root), 200)
+        with (
+            mock.patch.object(server.os.path, "realpath", wraps=os.path.realpath) as canonical,
+            mock.patch.object(server.os.path, "exists", wraps=os.path.exists) as exists,
+            mock.patch.object(server.subprocess, "Popen") as opener,
+        ):
+            self.assertEqual(self.request("POST", "/api/reveal", {"path": str(self.outside)}), 400)
+        self.assertNotIn(mock.call(str(self.outside)), canonical.call_args_list)
+        self.assertNotIn(mock.call(str(self.outside)), exists.call_args_list)
+        opener.assert_not_called()
+
+    def test_reveal_keeps_a_registered_saved_folder_alias_without_rescanning(self):
+        alias = self.root.parent / "saved-folder"
+        alias.symlink_to(self.root, target_is_directory=True)
+        self.assertEqual(self.register(alias), 200)
+        with (
+            mock.patch.object(server.sys, "platform", "darwin"),
+            mock.patch.object(server.subprocess, "Popen") as opener,
+        ):
+            self.assertEqual(self.request("POST", "/api/reveal", {"path": str(alias)}), 200)
+            self.assertEqual(
+                self.request("POST", "/api/reveal", {"path": str(alias / self.inside.name)}), 200
+            )
+        self.assertEqual(
+            opener.call_args_list,
+            [
+                mock.call(["/usr/bin/open", "-b", "com.apple.finder", str(self.root)], shell=False),
+                mock.call(["/usr/bin/open", "-R", str(self.inside)], shell=False),
+            ],
+        )
+
+    def test_reveal_refuses_an_alias_that_moved_after_registration(self):
+        alias = self.root.parent / "saved-folder"
+        alias.symlink_to(self.root, target_is_directory=True)
+        self.assertEqual(self.register(alias), 200)
+        alias.unlink()
+        alias.symlink_to(self.other, target_is_directory=True)
+        with (
+            mock.patch.object(server.os.path, "exists", wraps=os.path.exists) as exists,
+            mock.patch.object(server.subprocess, "Popen") as opener,
+        ):
+            self.assertEqual(self.request("POST", "/api/reveal", {"path": str(alias)}), 400)
+        self.assertNotIn(mock.call(str(self.other)), exists.call_args_list)
+        opener.assert_not_called()
+
+    def test_reveal_still_opens_a_scanned_file_and_the_scanned_folder(self):
+        self.assertEqual(self.register(self.root), 200)
+        with (
+            mock.patch.object(server.sys, "platform", "darwin"),
+            mock.patch.object(server.subprocess, "Popen") as opener,
+        ):
+            self.assertEqual(self.request("POST", "/api/reveal", {"path": str(self.inside)}), 200)
+            self.assertEqual(self.request("POST", "/api/reveal", {"path": str(self.root)}), 200)
+        self.assertEqual(
+            opener.call_args_list,
+            [
+                mock.call(["/usr/bin/open", "-R", str(self.inside)], shell=False),
+                mock.call(["/usr/bin/open", "-b", "com.apple.finder", str(self.root)], shell=False),
+            ],
+        )
+
+    def test_reveal_keeps_links_to_existing_files_inside_the_scanned_folder(self):
+        self.assertEqual(self.register(self.root), 200)
+        alias = self.root / "album shortcut.jpg"
+        alias.symlink_to(self.inside)
+        with (
+            mock.patch.object(server.sys, "platform", "darwin"),
+            mock.patch.object(server.subprocess, "Popen") as opener,
+        ):
+            self.assertEqual(self.request("POST", "/api/reveal", {"path": str(alias)}), 200)
+        opener.assert_called_once_with(["/usr/bin/open", "-R", str(self.inside)], shell=False)
+
+    def test_reveal_keeps_the_path_separate_from_the_platform_command(self):
+        win_folder = PureWindowsPath(r"C:\Scanned Folder")
+        win_file = win_folder / "Photo, Lake.jpg"
+        for platform, target, is_file, argv in (
+            ("win32", win_file, True, ["explorer", "/select,", str(win_file)]),
+            ("win32", win_folder, False, ["explorer", str(win_folder)]),
+            ("linux", self.inside, True, ["xdg-open", str(self.root)]),
+            ("linux", self.root, False, ["xdg-open", str(self.root)]),
+        ):
+            with (
+                self.subTest(platform=platform, is_file=is_file),
+                mock.patch.object(server.sys, "platform", platform),
+                mock.patch.object(server.subprocess, "Popen") as opener,
+            ):
+                server._reveal_in_file_manager(target, is_file)
+                opener.assert_called_once_with(argv, shell=False)
+
+    def test_reveal_uses_checked_kind_without_reopening_for_classification(self):
+        self.assertEqual(self.register(self.root), 200)
+        with (
+            mock.patch.object(server.sys, "platform", "darwin"),
+            mock.patch.object(server.os.path, "isfile", wraps=os.path.isfile) as isfile,
+            mock.patch.object(server.subprocess, "Popen") as opener,
+        ):
+            self.assertEqual(self.request("POST", "/api/reveal", {"path": str(self.inside)}), 200)
+        self.assertNotIn(mock.call(str(self.inside)), isfile.call_args_list)
+        opener.assert_called_once_with(["/usr/bin/open", "-R", str(self.inside)], shell=False)
+
+    def test_reveal_rejects_unexpected_link_metadata_before_opening(self):
+        self.assertEqual(self.register(self.root), 200)
+        path_lstat = os.lstat
+
+        def checked_stat(path, *args, **kwargs):
+            if path == str(self.inside):
+                return types.SimpleNamespace(st_mode=stat.S_IFLNK)
+            return path_lstat(path, *args, **kwargs)
+
+        with (
+            mock.patch.object(os, "lstat", new=checked_stat),
+            mock.patch.object(server.subprocess, "Popen") as opener,
+        ):
+            self.assertEqual(self.request("POST", "/api/reveal", {"path": str(self.inside)}), 400)
+        opener.assert_not_called()
+
+    def test_reveal_keeps_not_found_response_for_missing_target(self):
+        self.assertEqual(self.register(self.root), 200)
+        with mock.patch.object(server.subprocess, "Popen") as opener:
+            self.assertEqual(
+                self.request("POST", "/api/reveal", {"path": str(self.root / "missing.jpg")}), 404
+            )
+        opener.assert_not_called()
 
     def test_thumbnail_and_preview_refuse_a_path_outside(self):
         self.register(self.root)

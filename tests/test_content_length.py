@@ -70,9 +70,9 @@ class ContentLengthTest(unittest.TestCase):
             conn.close()
 
     def test_normal_body_is_read(self):
-        # A valid body parses: /api/reveal answers 404 for the missing path,
-        # not 400, so the body was accepted.
-        body = json.dumps({"path": "/nonexistent"}).encode()
+        # A valid body parses: /api/reveal answers 404 when no path is supplied,
+        # not the 400 for a malformed body or a path outside the scanned folders.
+        body = json.dumps({"path": ""}).encode()
         resp, conn = self.raw_post("/api/reveal", str(len(body)), body)
         try:
             self.assertEqual(resp.status, 404)

@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -54,6 +55,8 @@ log = logging.getLogger(__name__)
 # restart. Roots are stored as realpaths, so a symlink or ".." cannot step out.
 
 SCANNED_ROOTS = set()
+# Remember registered aliases for Reveal from a saved scan, not arbitrary request paths.
+_REVEAL_ROOT_ALIASES = {}
 
 
 def _register_root(path):
@@ -62,6 +65,10 @@ def _register_root(path):
     if not os.path.isdir(real):
         return False
     SCANNED_ROOTS.add(real)
+    selected = Path(path).absolute()
+    canonical = Path(real)
+    if selected != canonical:
+        _REVEAL_ROOT_ALIASES[selected] = canonical
     return True
 
 
@@ -74,6 +81,88 @@ def _is_under_scanned_root(path):
         except ValueError:  # different drives or a mix of absolute and relative
             continue
     return False
+
+
+def _resolve_reveal_target(target):
+    """Return a canonical target with its checked kind under the selected folder."""
+    requested = Path(target).absolute()
+    roots = {Path(root) for root in SCANNED_ROOTS.copy()}
+    registered = {root: root for root in roots}
+    registered.update(
+        (alias, root) for alias, root in _REVEAL_ROOT_ALIASES.copy().items() if root in roots
+    )
+    selected = max(
+        (path for path in registered if requested.is_relative_to(path)),
+        key=lambda path: len(path.parts),
+        default=None,
+    )
+    if selected is None:
+        return None
+    relative = requested.relative_to(selected)
+    if ".." in relative.parts:
+        return None
+    root = registered[selected]
+    try:
+        if selected != root and selected.resolve() != root:
+            return None
+        # Enforce a complete directory component on both sides of resolution.
+        # Resolve only a name rooted at the registered directory, and never
+        # inspect its type unless the resulting canonical path still qualifies.
+        root_name = str(root)
+        if Path(root_name).resolve() != root:
+            return None
+        root_prefix = os.path.join(root_name, "")
+        lookup = str(root / relative)
+        if lookup == root_name:
+            canonical = root_name
+        elif lookup.startswith(root_prefix):
+            canonical = os.path.realpath(lookup)
+        else:
+            return None
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+    if not Path(canonical).is_relative_to(root):
+        return None
+    if canonical != root_name and not canonical.startswith(root_prefix):
+        # Windows path comparisons are case-insensitive. Keep the canonical
+        # spelling of the candidate but anchor its root at the registered path.
+        canonical = str(root / Path(canonical).relative_to(root))
+    # Classify once and do not follow a newly replaced leaf.
+    try:
+        if canonical == root_name:
+            entry = os.lstat(root_name)
+        elif canonical.startswith(root_prefix):
+            entry = os.lstat(canonical)
+        else:
+            return None
+    except OSError as exc:
+        raise FileNotFoundError from exc
+    if stat.S_ISLNK(entry.st_mode) or (
+        getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        return None
+    if stat.S_ISREG(entry.st_mode):
+        return Path(canonical), True
+    if stat.S_ISDIR(entry.st_mode):
+        return Path(canonical), False
+    return None
+
+
+def _reveal_in_file_manager(path, is_file):
+    """Pass one checked absolute path as data to a fixed platform command."""
+    if sys.platform == "darwin":
+        if is_file:
+            subprocess.Popen(["/usr/bin/open", "-R", str(path)], shell=False)
+        else:
+            subprocess.Popen(["/usr/bin/open", "-b", "com.apple.finder", str(path)], shell=False)
+    elif sys.platform == "win32":
+        if is_file:
+            subprocess.Popen(["explorer", "/select,", str(path)], shell=False)
+        else:
+            subprocess.Popen(["explorer", str(path)], shell=False)
+    else:
+        subprocess.Popen(["xdg-open", str(path.parent if is_file else path)], shell=False)
 
 
 # Cap on JSON request bodies, in bytes. A larger Content-Length claim is
@@ -709,23 +798,16 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         if data is None:
             return
         target = data.get("path", "")
-        if not target or not os.path.exists(target):
+        if not isinstance(target, str) or not target:
             return self._send_json({"error": "Path not found"}, 404)
-
         try:
-            if sys.platform == "darwin":
-                if os.path.isfile(target):
-                    subprocess.Popen(["open", "-R", target])
-                else:
-                    subprocess.Popen(["open", target])
-            elif sys.platform == "win32":
-                if os.path.isfile(target):
-                    subprocess.Popen(["explorer", "/select,", target])
-                else:
-                    subprocess.Popen(["explorer", target])
-            else:
-                parent = os.path.dirname(target) if os.path.isfile(target) else target
-                subprocess.Popen(["xdg-open", parent])
+            checked = _resolve_reveal_target(target)
+        except FileNotFoundError:
+            return self._send_json({"error": "Path not found"}, 404)
+        if checked is None:
+            return self._send_json({"error": "Path is outside the scanned folders"}, 400)
+        try:
+            _reveal_in_file_manager(*checked)
             self._send_json({"ok": True})
         except Exception as e:
             self._send_json({"error": str(e)}, 500)
