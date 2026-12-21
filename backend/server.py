@@ -105,22 +105,64 @@ def _resolve_reveal_target(target):
     try:
         if selected != root and selected.resolve() != root:
             return None
-        candidate = (root / relative).resolve()
+        # Enforce a complete directory component on both sides of resolution.
+        # Resolve only a name rooted at the registered directory, and never
+        # inspect its type unless the resulting canonical path still qualifies.
+        root_name = str(root)
+        if Path(root_name).resolve() != root:
+            return None
+        root_prefix = os.path.join(root_name, "")
+        lookup = str(root / relative)
+        if lookup == root_name:
+            canonical = root_name
+        elif lookup.startswith(root_prefix):
+            canonical = os.path.realpath(lookup)
+        else:
+            return None
     except (OSError, ValueError, RuntimeError):
         return None
-    if not candidate.is_relative_to(root):
+
+    if not Path(canonical).is_relative_to(root):
         return None
-    # Classify once, at the checked canonical path. If the leaf was replaced
-    # after canonicalization, do not follow the replacement just to check it.
+    if canonical != root_name and not canonical.startswith(root_prefix):
+        # Windows path comparisons are case-insensitive. Keep the canonical
+        # spelling of the candidate but anchor its root at the registered path.
+        canonical = str(root / Path(canonical).relative_to(root))
+    # Classify once and do not follow a newly replaced leaf.
     try:
-        entry = candidate.stat(follow_symlinks=False)
+        if canonical == root_name:
+            entry = os.lstat(root_name)
+        elif canonical.startswith(root_prefix):
+            entry = os.lstat(canonical)
+        else:
+            return None
     except OSError as exc:
         raise FileNotFoundError from exc
     if stat.S_ISLNK(entry.st_mode) or (
         getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
     ):
         return None
-    return candidate, stat.S_ISREG(entry.st_mode)
+    if stat.S_ISREG(entry.st_mode):
+        return Path(canonical), True
+    if stat.S_ISDIR(entry.st_mode):
+        return Path(canonical), False
+    return None
+
+
+def _reveal_in_file_manager(path, is_file):
+    """Pass one checked absolute path as data to a fixed platform command."""
+    if sys.platform == "darwin":
+        if is_file:
+            subprocess.Popen(["/usr/bin/open", "-R", str(path)], shell=False)
+        else:
+            subprocess.Popen(["/usr/bin/open", "-b", "com.apple.finder", str(path)], shell=False)
+    elif sys.platform == "win32":
+        if is_file:
+            subprocess.Popen(["explorer", "/select,", str(path)], shell=False)
+        else:
+            subprocess.Popen(["explorer", str(path)], shell=False)
+    else:
+        subprocess.Popen(["xdg-open", str(path.parent if is_file else path)], shell=False)
 
 
 # Cap on JSON request bodies, in bytes. A larger Content-Length claim is
@@ -764,18 +806,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
             return self._send_json({"error": "Path not found"}, 404)
         if checked is None:
             return self._send_json({"error": "Path is outside the scanned folders"}, 400)
-        path, is_file = checked
-        target = str(path)
-
         try:
-            if sys.platform == "darwin":
-                subprocess.Popen(["open", "-R", target] if is_file else ["open", target])
-            elif sys.platform == "win32":
-                subprocess.Popen(
-                    ["explorer", "/select,", target] if is_file else ["explorer", target]
-                )
-            else:
-                subprocess.Popen(["xdg-open", str(path.parent) if is_file else target])
+            _reveal_in_file_manager(*checked)
             self._send_json({"ok": True})
         except Exception as e:
             self._send_json({"error": str(e)}, 500)
