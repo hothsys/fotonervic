@@ -479,7 +479,7 @@ async function downloadExiftool() {
   refreshExiftoolStatus();
 }
 
-// Metadata report buttons on JPEG/PNG cards (js/metadata-report.js).
+// Metadata report buttons on supported image cards (js/metadata-report.js).
 document.addEventListener("click", (e) => {
   const btn = e.target.closest("[data-metadata-report]");
   if (btn) showMetadataReport(btn.dataset.metadataReport);

@@ -28,7 +28,7 @@ def _iter_boxes(buf, start, end):
         pos += size
 
 
-def _parse_heif_structure(filepath: str):
+def _read_heif_structure(stream, file_size):
     """Walk a HEIF/HEIC container without decoding it.
 
     Returns None if the file doesn't start with an 'ftyp' box, else a dict:
@@ -38,38 +38,42 @@ def _parse_heif_structure(filepath: str):
       has_transform  True if an 'irot'/'imir' property is present; libheif
                      applies those itself when decoding
     """
-    file_size = os.path.getsize(filepath)
     meta = None
     truncated_box = None
-    with open(filepath, "rb") as f:
-        offset = 0
-        while offset + 8 <= file_size:
-            f.seek(offset)
-            size, typ = struct.unpack(">I4s", f.read(8))
-            hlen = 8
-            if size == 1:
-                size = struct.unpack(">Q", f.read(8))[0]
-                hlen = 16
-            elif size == 0:
-                size = file_size - offset
-            if offset == 0 and typ != b"ftyp":
-                return None
-            if size < hlen:
+    offset = 0
+    while offset + 8 <= file_size:
+        stream.seek(offset)
+        size, typ = struct.unpack(">I4s", stream.read(8))
+        hlen = 8
+        if size == 1:
+            extra = stream.read(8)
+            if len(extra) != 8:
                 truncated_box = typ.decode("latin-1")
                 break
-            if typ == b"meta" and meta is None:
-                f.seek(offset + hlen)
-                meta = f.read(min(size, file_size - offset) - hlen)
-            if offset + size > file_size:
-                truncated_box = typ.decode("latin-1")
-                break
-            offset += size
+            size = struct.unpack(">Q", extra)[0]
+            hlen = 16
+        elif size == 0:
+            size = file_size - offset
+        if offset == 0 and typ != b"ftyp":
+            return None
+        if size < hlen:
+            truncated_box = typ.decode("latin-1")
+            break
+        if typ == b"meta" and meta is None:
+            stream.seek(offset + hlen)
+            meta = stream.read(min(size, file_size - offset) - hlen)
+        if offset + size > file_size:
+            truncated_box = typ.decode("latin-1")
+            break
+        offset += size
 
     result = {"truncated_box": truncated_box, "items": {}, "extents": [], "has_transform": False}
     if not meta or len(meta) < 4:
         return result
 
     def uint(buf, pos, nbytes):
+        if pos + nbytes > end:
+            raise ValueError("Incomplete item location")
         return int.from_bytes(buf[pos : pos + nbytes], "big") if nbytes else 0
 
     try:
@@ -120,41 +124,46 @@ def _parse_heif_structure(filepath: str):
                         pos += length_size
                         if method == 0:  # stored in the file (1 = inside meta, 2 = another item)
                             result["extents"].append((item_id, base + ext_off + ext_len))
-    except (IndexError, struct.error):
-        pass  # header itself damaged; report whatever was parsed
+    except (IndexError, ValueError, struct.error):
+        result["truncated_box"] = "meta"
     return result
+
+
+def _parse_heif_structure(filepath: str):
+    with open(filepath, "rb") as stream:
+        return _read_heif_structure(stream, os.fstat(stream.fileno()).st_size)
+
+
+def _heif_structure_issue(heif, file_size):
+    if not file_size:
+        return "empty", "File is empty (0 bytes)"
+    if heif is None or file_size < 8:
+        return "corrupt", "No valid HEIF/HEIC container structure (missing ftyp box)"
+    cut_items = {item for item, end in heif["extents"] if end > file_size}
+    if cut_items:
+        expected_end = max(end for _, end in heif["extents"])
+        pct = round((expected_end - file_size) / expected_end * 100, 3)
+        coded = {i for i, t in heif["items"].items() if t in _HEIF_CODED_ITEMS}
+        cut_tiles = cut_items & coded
+        what = (
+            f"{len(cut_tiles)} of {len(coded)} image tiles are incomplete or missing"
+            if coded
+            else f"{len(cut_items)} data items run past the end of the file"
+        )
+        return "partial", f"HEIC file is truncated: {what} (~{pct}% of file corrupted)"
+    if heif["truncated_box"]:
+        return "partial", (f"HEIC file is truncated: '{heif['truncated_box']}' box is incomplete")
+    return None
 
 
 def check_heic(filepath: str):
     try:
         file_size = os.path.getsize(filepath)
-        if file_size == 0:
-            return "empty", "File is empty (0 bytes)"
-
-        # Structural check first. libheif decodes a grid image even when some
-        # tiles are missing (it fills them with solid color), so a successful
-        # decode alone doesn't prove the file is complete.
-        heif = _parse_heif_structure(filepath)
-        if heif is None:
-            return "corrupt", "No valid HEIF/HEIC container structure (missing ftyp box)"
-
-        cut_items = {item for item, end in heif["extents"] if end > file_size}
-        expected_end = max([end for _, end in heif["extents"]] + [file_size])
-        pct = round((expected_end - file_size) / expected_end * 100, 3)
-        if cut_items:
-            coded = {i for i, t in heif["items"].items() if t in _HEIF_CODED_ITEMS}
-            cut_tiles = cut_items & coded
-            what = (
-                f"{len(cut_tiles)} of {len(coded)} image tiles are incomplete or missing"
-                if coded
-                else f"{len(cut_items)} data items run past the end of the file"
-            )
-            return "partial", f"HEIC file is truncated: {what} (~{pct}% of file corrupted)"
-        if heif["truncated_box"]:
-            return "partial", (
-                f"HEIC file is truncated: '{heif['truncated_box']}' box "
-                f"runs past the end of the file"
-            )
+        # libheif can decode a grid with missing tiles, filling them with a solid color.
+        # Check container bounds first rather than relying on decoding alone.
+        issue = _heif_structure_issue(_parse_heif_structure(filepath), file_size)
+        if issue:
+            return issue
 
         try:
             from pillow_heif import register_heif_opener

@@ -502,7 +502,7 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         self._send_json({"path": filepath, **check_integrity(filepath)})
 
     def _handle_metadata_report(self):
-        """Report-only metadata inspection for one scanned JPEG/PNG file:
+        """Report-only metadata inspection for one scanned JPEG, PNG, or HEIC/HEIF:
         GET /api/metadata-report with the scan-issued token in the
         X-Fotonervic-Report header, never in the URL, so it cannot land
         in the request log. The token is bound to that file's identity;
