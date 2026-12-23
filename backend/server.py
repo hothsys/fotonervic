@@ -42,7 +42,6 @@ from backend.preview import clear_preview_cache, get_preview
 from backend.repair import salvage_jpeg
 from backend.scan import count_media_gen, count_state, scan_directory_gen, scan_state
 from backend.selection import (
-    BusySelection,
     FileSelections,
     FolderSelections,
     UnsupportedSelection,
@@ -53,7 +52,7 @@ from backend.thumbnails import (
     _thumbnail_cache,
     _thumbnail_lock,
 )
-from backend.tiff import _find_best_embedded_preview
+from backend.tiff import _find_best_embedded_preview_stream
 
 log = logging.getLogger(__name__)
 
@@ -624,8 +623,6 @@ class ScannerHandler(SimpleHTTPRequestHandler):
             return self._send_json({"error": "File not found"}, 404)
         try:
             token = _FILE_SELECTIONS.issue(filepath, list(SCANNED_ROOTS))
-        except BusySelection as e:
-            return self._send_json({"error": str(e)}, 409)
         except FileNotFoundError:
             return self._send_json({"error": "File not found"}, 404)
         except UnsupportedSelection as e:
@@ -692,8 +689,6 @@ class ScannerHandler(SimpleHTTPRequestHandler):
                 return self._send_json(payload, status)
         except (ConnectionResetError, BrokenPipeError):
             return
-        except BusySelection as e:
-            return self._send_json({"error": str(e)}, 409)
         except FileNotFoundError:
             return self._send_json({"error": "File not found"}, 404)
         except UnsupportedSelection as e:
@@ -932,30 +927,39 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         if data is None:
             return
         filepath = data.get("filepath", "")
-
-        if filepath and not _is_under_scanned_root(filepath):
-            return self._send_json({"error": "Path is outside the scanned folders"}, 400)
-        if not filepath or not os.path.exists(filepath):
+        if not isinstance(filepath, str) or not filepath:
             return self._send_json({"error": "File not found"}, 404)
 
         ext = Path(filepath).suffix.lower()
         if ext not in RAW_EXTS:
             return self._send_json({"error": "Not a RAW file"}, 400)
 
-        preview = _find_best_embedded_preview(filepath)
-        if not preview:
-            return self._send_json({"error": "No embedded preview found"}, 404)
-
-        _pw, _ph, p_off, p_len = preview
-
+        # Same checked selection as the integrity route: the preview is
+        # read from the handle checked under a registered root, and the
+        # stored pathname alone is not authorization.
         try:
-            with open(filepath, "rb") as f:
-                f.seek(p_off)
-                jpeg_bytes = f.read(p_len)
+            token = _FILE_SELECTIONS.issue(filepath, list(SCANNED_ROOTS))
+            with _FILE_SELECTIONS.claim(token) as claimed:
+                if claimed is None:
+                    return self._send_json({"error": "File not found"}, 404)
+                checked_path, fd, size, _ext = claimed
+                with os.fdopen(os.dup(fd), "rb") as f:
+                    preview = _find_best_embedded_preview_stream(f, size)
+                    if not preview:
+                        return self._send_json({"error": "No embedded preview found"}, 404)
+                    _pw, _ph, p_off, p_len = preview
+                    f.seek(p_off)
+                    jpeg_bytes = f.read(p_len)
+        except FileNotFoundError:
+            return self._send_json({"error": "File not found"}, 404)
+        except UnsupportedSelection as e:
+            return self._send_json({"error": str(e)}, 422)
+        except ValueError as e:
+            return self._send_json({"error": str(e)}, 400)
         except Exception as e:
             return self._send_json({"error": f"Read error: {e}"}, 500)
 
-        stem = Path(filepath).stem
+        stem = Path(checked_path).stem
         filename = f"{stem}_preview.jpg"
         self._send_file(jpeg_bytes, "image/jpeg", filename)
 

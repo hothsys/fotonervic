@@ -261,15 +261,17 @@ _TAG_JPEG_IF_LENGTH = 0x0202
 def _has_usable_preview(filepath: str) -> bool:
     """True if Export Preview would produce a complete JPEG: an embedded
     preview can be located and decodes fully. False when the RAW header that
-    points to it is gone (e.g. a recovered file whose start was zeroed)."""
-    preview = _find_best_embedded_preview(filepath)
-    if not preview:
-        return False
-    _, _, offset, length = preview
+    points to it is gone (e.g. a recovered file whose start was zeroed).
+    Scan-discovered paths only; the file is opened once and both the
+    preview search and the read use that one stream."""
     try:
         from PIL import Image
 
         with open(filepath, "rb") as f:
+            preview = _find_best_embedded_preview_stream(f, os.fstat(f.fileno()).st_size)
+            if not preview:
+                return False
+            _, _, offset, length = preview
             f.seek(offset)
             data = f.read(length)
         Image.open(io.BytesIO(data)).load()
@@ -278,25 +280,17 @@ def _has_usable_preview(filepath: str) -> bool:
         return False
 
 
-def _find_best_embedded_preview(filepath: str):
+def _find_best_embedded_preview_stream(f, file_size: int):
     """Scan all TIFF IFDs and SubIFDs for the largest embedded JPEG preview.
 
     NEF stores previews in SubIFDs; ARW stores them in main IFDs (IFD2).
-    This function checks both.
+    This function checks both. Reads only from the already-open file;
+    callers with a caller-supplied path pass the checked selection
+    handle, never a pathname to reopen.
 
     Returns (width, height, jpeg_offset, jpeg_length) of the biggest
     preview found, or None if no usable preview exists.
     """
-    try:
-        file_size = os.path.getsize(filepath)
-        with open(filepath, "rb") as f:
-            return _find_best_embedded_preview_stream(f, file_size)
-    except Exception:
-        return None
-
-
-def _find_best_embedded_preview_stream(f, file_size: int):
-    """Stream form: reads only from the already-open checked file."""
     try:
         if file_size < 8:
             return None

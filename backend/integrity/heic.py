@@ -29,12 +29,6 @@ def _iter_boxes(buf, start, end):
         pos += size
 
 
-def _parse_heif_structure(filepath: str):
-    file_size = os.path.getsize(filepath)
-    with open(filepath, "rb") as f:
-        return _parse_heif_structure_stream(f, file_size)
-
-
 def _parse_heif_structure_stream(f, file_size: int):
     """Walk a HEIF/HEIC container without decoding it.
 

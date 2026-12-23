@@ -10,7 +10,7 @@ from pathlib import Path
 from backend.exiftool import read_metadata
 from backend.formats import HEIC_EXTS, RAW_EXTS, SUPPORTED_EXTENSIONS, VIDEO_EXTS
 from backend.integrity import check_integrity
-from backend.integrity.heic import _parse_heif_structure
+from backend.integrity.heic import _parse_heif_structure_stream
 from backend.jobs import log_scan, run_in_threads
 from backend.pilflag import truncated_images_allowed
 
@@ -230,7 +230,17 @@ def _image_orientation(img, filepath: str):
     """
     orientation = img.getexif().get(_TAG_ORIENTATION)
     if orientation in (None, 1) and img.info.get("original_orientation") not in (None, 1):
-        heif = _parse_heif_structure(filepath)
+        # Read the container from the already-open image stream; the
+        # pathname is never reopened for this.
+        heif = None
+        stream = getattr(img, "fp", None)
+        if stream is not None:
+            try:
+                position = stream.tell()
+                heif = _parse_heif_structure_stream(stream, os.fstat(stream.fileno()).st_size)
+                stream.seek(position)
+            except (OSError, ValueError):
+                heif = None
         if heif is not None and not heif["has_transform"]:
             orientation = img.info["original_orientation"]
     return orientation

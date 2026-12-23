@@ -26,7 +26,7 @@ from PIL import Image
 
 from backend import server
 from backend.integrity import CheckCancelled, check_integrity, check_integrity_stream
-from backend.selection import BusySelection, FileSelections, FolderSelections
+from backend.selection import FileSelections, FolderSelections
 from backend.server import AppServer, ScannerHandler
 
 
@@ -300,41 +300,6 @@ class SelectionTest(unittest.TestCase):
         moved = self.root / "moved.jpg"
         os.rename(self.photo, moved)
         os.rename(moved, self.photo)
-
-    @unittest.skipUnless(sys.platform == "win32", "Windows sharing semantics")
-    def test_windows_active_check_blocks_edit_but_open_selection_does_not(self):
-        selections = FileSelections()
-        token = selections.issue(str(self.photo), [str(self.root)])
-        moved = self.root / "moved.jpg"
-        os.rename(self.photo, moved)  # open selection: no block
-        os.rename(moved, self.photo)
-        with selections.claim(token):
-            with self.assertRaises(OSError):
-                os.rename(self.photo, moved)
-            with self.assertRaises(OSError):
-                os.unlink(self.photo)
-        os.rename(self.photo, moved)  # released promptly
-        os.rename(moved, self.photo)
-        # A second active check on a busy file gets the clear busy error
-        # only when sharing denies it; the same selection re-claimed
-        # after release works.
-        with selections.claim(token) as claimed:
-            self.assertIsNotNone(claimed)
-
-    @unittest.skipUnless(sys.platform == "win32", "Windows junction semantics")
-    def test_windows_junction_escape_fails_closed(self):
-        import subprocess
-
-        outside_dir = self.other
-        junction = self.root / "junction"
-        subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(junction), str(outside_dir)],
-            check=True,
-            capture_output=True,
-        )
-        selections = FileSelections()
-        with self.assertRaises((ValueError, BusySelection)):
-            selections.issue(str(junction / "b.jpg"), [str(self.root)])
 
     def test_typed_folder_count_preserved_and_grants_no_reads(self):
         status, body = self.request("POST", "/api/select-folder", {"dir": str(self.root)})

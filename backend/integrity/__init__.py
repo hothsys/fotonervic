@@ -3,7 +3,6 @@ scan (Scan Directory, Exif Info, Blur Check) uses."""
 
 import logging
 import os
-import sys
 import threading
 import time
 from pathlib import Path
@@ -133,14 +132,8 @@ def check_integrity(filepath: str) -> dict:
 
 
 def check_image(filepath: str):
-    # Scan paths are normalized and checked under their own parent
-    # component before any reader opens them; the selection route
-    # never reaches here, it reads the checked handle instead.
-    filepath = os.path.normpath(filepath)
-    parent_name = os.path.dirname(filepath)
-    parent_prefix = os.path.join(parent_name, "")
-    if parent_name and not filepath.startswith(parent_prefix):
-        return "error", "Invalid file path"
+    # Scan-discovered paths only; the selection route never reaches
+    # here, it reads the checked handle instead.
     ext = Path(filepath).suffix.lower()
     if ext in VIDEO_EXTS:
         return check_video(filepath)
@@ -161,19 +154,13 @@ class CheckCancelled(Exception):
 
 
 def _dup_for_worker(fd):
-    """Duplicated checked handle for the RAW worker, per platform.
+    """Duplicated checked handle for the RAW worker.
 
-    DupFd exists only on Unix. On Windows the equivalent is DupHandle
-    around the OS handle; pickling it duplicates the handle into the
-    worker process, so decoding stays in the worker and the worker
-    never reopens a path. The duplicate shares the original open, so
-    the active-check sharing restriction holds until both close.
+    Pickling it duplicates the descriptor into the worker process, so
+    decoding stays in the worker and the worker never reopens a path.
+    Selections only exist where a no-follow checked open is available,
+    which is the same platform family that provides DupFd.
     """
-    if sys.platform == "win32":
-        import msvcrt
-        from multiprocessing.reduction import DupHandle
-
-        return DupHandle(msvcrt.get_osfhandle(fd))
     from multiprocessing.reduction import DupFd
 
     return DupFd(fd)
@@ -181,14 +168,7 @@ def _dup_for_worker(fd):
 
 def _check_raw_fd(dup, file_size, ext):
     """Worker entry: detach the duplicated checked handle and read only it."""
-    detached = dup.detach()
-    if sys.platform == "win32":
-        import msvcrt
-
-        fd = msvcrt.open_osfhandle(detached, os.O_RDONLY | os.O_BINARY)
-    else:
-        fd = detached
-    with os.fdopen(fd, "rb") as f:
+    with os.fdopen(dup.detach(), "rb") as f:
         return check_raw_stream(f, file_size, ext)
 
 
@@ -307,8 +287,6 @@ def check_integrity_stream(fd, file_size, ext, cancel=None):
     else:
         with os.fdopen(os.dup(fd), "rb") as f:
             status, reason = check_generic_pillow_stream(f, file_size)
-    if cancel is not None and cancel.is_set():
-        raise CheckCancelled
     if cancel is not None and cancel.is_set():
         raise CheckCancelled
     return {"integrity": status, "integrity_reason": reason}
