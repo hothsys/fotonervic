@@ -185,9 +185,11 @@ class TestRawpySource(unittest.TestCase):
     def test_unopenable_dev_fd_falls_back_to_file_object(self):
         path = Path(self.tmp.name) / "photo.cr2"
         path.write_bytes(b"checked-raw-bytes")
-        with open(path, "rb") as f:
-            with mock.patch.object(raw_module.os, "open", side_effect=OSError("no /dev/fd")):
-                self.assertIs(_rawpy_source(f), f)
+        with (
+            open(path, "rb") as f,
+            mock.patch.object(raw_module.os, "open", side_effect=OSError("no /dev/fd")),
+        ):
+            self.assertIs(_rawpy_source(f), f)
 
 
 if __name__ == "__main__":
