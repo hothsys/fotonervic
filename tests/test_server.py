@@ -296,7 +296,9 @@ class ScanStreamTest(ServerTestCase):
         self.assertEqual(events[-1]["issues"], 0)
 
     def test_a_count_streams_to_completion(self):
-        status, _, events = self.stream_events(f"/api/count?dir={quote(str(self.root))}")
+        with mock.patch.object(server, "SCANNED_ROOTS", set()):
+            status, _, events = self.stream_events(f"/api/count?dir={quote(str(self.root))}")
+            self.assertEqual(server.SCANNED_ROOTS, set())
         self.assertEqual(status, 200)
         self.assertEqual(events[-1]["type"], "complete")
         self.assertEqual(events[-1]["photos"], 1)

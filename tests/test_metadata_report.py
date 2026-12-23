@@ -388,6 +388,7 @@ class MetadataReportRouteTest(unittest.TestCase):
             mock.patch.object(server, "scan_directory_gen") as scan,
             mock.patch.object(server, "exif_scan_gen") as exif_scan,
             mock.patch.object(server, "count_media_gen") as count_media,
+            mock.patch.object(server, "resolved_scan_file") as resolve_by_name,
             mock.patch.object(Path, "iterdir", side_effect=AssertionError("no folder enumeration")),
             mock.patch.object(os, "scandir", side_effect=AssertionError("no folder enumeration")),
         ):
@@ -405,7 +406,7 @@ class MetadataReportRouteTest(unittest.TestCase):
             self.assertEqual(
                 json.loads(data), {"path": str(image), "integrity": "ok", "integrity_reason": None}
             )
-            with mock.patch("backend.server.check_integrity") as check:
+            with mock.patch.object(server, "check_heic") as check:
                 for refused in (outside, alias):
                     with self.subTest(path=refused):
                         status, _ = self.request(
@@ -416,6 +417,7 @@ class MetadataReportRouteTest(unittest.TestCase):
             scan.assert_not_called()
             exif_scan.assert_not_called()
             count_media.assert_not_called()
+            resolve_by_name.assert_not_called()
 
     def request(self, method, path, payload=None, extra_headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
