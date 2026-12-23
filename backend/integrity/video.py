@@ -33,7 +33,7 @@ _KNOWN_ATOMS = {
 def check_mp4(filepath: str):
     try:
         file_size = os.path.getsize(filepath)
-        with contextlib.nullcontext():  # stream already open; reader seeks it
+        with open(filepath, "rb") as f:
             return check_mp4_stream(f, file_size)
     except PermissionError:
         return "error", "Permission denied reading file"
@@ -143,7 +143,7 @@ def check_mp4_stream(f, file_size: int):
 def check_avi(filepath: str):
     try:
         file_size = os.path.getsize(filepath)
-        with contextlib.nullcontext():  # stream already open; reader seeks it
+        with open(filepath, "rb") as f:
             return check_avi_stream(f, file_size)
     except PermissionError:
         return "error", "Permission denied reading file"
@@ -228,7 +228,7 @@ _MPEG_START_CODES = set(range(0xB9, 0x100))  # 0xB9..0xFF
 def check_mpeg(filepath: str):
     try:
         file_size = os.path.getsize(filepath)
-        with contextlib.nullcontext():  # stream already open; reader seeks it
+        with open(filepath, "rb") as f:
             return check_mpeg_stream(f, file_size)
     except PermissionError:
         return "error", "Permission denied reading file"

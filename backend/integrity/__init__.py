@@ -3,6 +3,7 @@ scan (Scan Directory, Exif Info, Blur Check) uses."""
 
 import logging
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -146,34 +147,123 @@ def check_image(filepath: str):
     else:
         return check_generic_pillow(filepath)
 
-def _check_raw_fd(dup_fd, file_size, ext):
+class CheckCancelled(Exception):
+    """The user cancelled the check; the checked handle is released."""
+
+
+def _dup_for_worker(fd):
+    """Duplicated checked handle for the RAW worker, per platform.
+
+    DupFd exists only on Unix. On Windows the equivalent is DupHandle
+    around the OS handle; pickling it duplicates the handle into the
+    worker process, so decoding stays in the worker and the worker
+    never reopens a path. The duplicate shares the original open, so
+    the active-check sharing restriction holds until both close.
+    """
+    if sys.platform == "win32":
+        import msvcrt
+        from multiprocessing.reduction import DupHandle
+
+        return DupHandle(msvcrt.get_osfhandle(fd))
+    from multiprocessing.reduction import DupFd
+
+    return DupFd(fd)
+
+
+def _check_raw_fd(dup, file_size, ext):
     """Worker entry: detach the duplicated checked handle and read only it."""
-    fd = dup_fd.detach()
+    detached = dup.detach()
+    if sys.platform == "win32":
+        import msvcrt
+
+        fd = msvcrt.open_osfhandle(detached, os.O_RDONLY | os.O_BINARY)
+    else:
+        fd = detached
     with os.fdopen(fd, "rb") as f:
         return check_raw_stream(f, file_size, ext)
 
 
-def _check_raw_isolated_stream(fd, file_size, ext):
-    """RAW check in the worker pool from a duplicated checked handle.
+def _raw_worker_main(conn, dup, file_size, ext):
+    try:
+        conn.send(_check_raw_fd(dup, file_size, ext))
+    except Exception as e:  # reported to the parent, never raised there
+        conn.send(("error", f"Unexpected error: {e!s}"))
+    finally:
+        conn.close()
+
+
+def _check_raw_cancellable(fd, file_size, ext, cancel):
+    """RAW check in a dedicated worker process the caller can cancel.
+
+    A pool worker cannot be stopped mid-decode, and its duplicated
+    handle would keep the file busy. A dedicated process can be
+    terminated on cancel, which closes its duplicate promptly; the
+    caller then closes the checked handle itself.
+    """
+    import multiprocessing
+
+    ctx = multiprocessing.get_context("spawn")
+    parent_conn, child_conn = ctx.Pipe(duplex=False)
+    proc = ctx.Process(
+        target=_raw_worker_main,
+        args=(child_conn, _dup_for_worker(fd), file_size, ext),
+        daemon=True,
+    )
+    proc.start()
+    child_conn.close()
+    try:
+        while True:
+            if parent_conn.poll(0.05):
+                return parent_conn.recv()
+            if cancel.is_set():
+                proc.terminate()
+                proc.join(2)
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(2)
+                raise CheckCancelled
+            if not proc.is_alive():
+                if parent_conn.poll():
+                    return parent_conn.recv()
+                return "corrupt", (
+                    "The RAW decoder crashed reading this file, which usually means "
+                    "its image data is badly damaged"
+                )
+    finally:
+        parent_conn.close()
+        if proc.is_alive():
+            proc.join(2)
+
+
+def _check_raw_isolated_stream(fd, file_size, ext, cancel=None):
+    """RAW check in a worker process from a duplicated checked handle.
 
     The worker never reopens a path and never receives the whole file as
-    bytes. Falls back to this process only when worker processes cannot
-    start at all, matching the path-based route.
+    bytes. With a cancel event the worker is a dedicated process that
+    is terminated on cancel. Falls back to this process only when
+    worker processes cannot start at all, matching the path route.
     """
     from concurrent.futures.process import BrokenProcessPool
-    from multiprocessing.reduction import DupFd
 
+    if cancel is not None:
+        if cancel.is_set():
+            raise CheckCancelled
+        pool = _get_raw_pool()
+        if pool is None:
+            with os.fdopen(os.dup(fd), "rb") as f:
+                return check_raw_stream(f, file_size, ext)
+        return _check_raw_cancellable(fd, file_size, ext, cancel)
     pool = _get_raw_pool()
     if pool is None:
         with os.fdopen(os.dup(fd), "rb") as f:
             return check_raw_stream(f, file_size, ext)
     try:
-        return pool.submit(_check_raw_fd, DupFd(fd), file_size, ext).result()
+        return pool.submit(_check_raw_fd, _dup_for_worker(fd), file_size, ext).result()
     except BrokenProcessPool:
         _discard_raw_pool(pool)
         solo = _spawn_pool(1)
         try:
-            return solo.submit(_check_raw_fd, DupFd(fd), file_size, ext).result()
+            return solo.submit(_check_raw_fd, _dup_for_worker(fd), file_size, ext).result()
         except BrokenProcessPool:
             return "corrupt", (
                 "The RAW decoder crashed reading this file, which usually means "
@@ -183,15 +273,19 @@ def _check_raw_isolated_stream(fd, file_size, ext):
             solo.shutdown(wait=False)
 
 
-def check_integrity_stream(fd, file_size, ext):
+def check_integrity_stream(fd, file_size, ext, cancel=None):
     """Integrity from an already-open checked handle, streaming or seeking
     rather than loading a whole-file snapshot. Same result shape as
-    check_integrity. The caller owns fd and closes it promptly."""
+    check_integrity. The caller owns fd and closes it promptly. When
+    cancel is set the check stops where it can (a worker-backed RAW
+    decode is terminated) and raises CheckCancelled, so the caller
+    releases the checked handle promptly instead of waiting out the
+    decode."""
     if ext in VIDEO_EXTS:
         with os.fdopen(os.dup(fd), "rb") as f:
             status, reason = check_video_stream(f, file_size, ext)
     elif ext in RAW_EXTS:
-        status, reason = _check_raw_isolated_stream(fd, file_size, ext)
+        status, reason = _check_raw_isolated_stream(fd, file_size, ext, cancel)
     elif ext in JPEG_EXTS:
         with os.fdopen(os.dup(fd), "rb") as f:
             status, reason = check_jpeg_stream(f, file_size)
@@ -204,5 +298,9 @@ def check_integrity_stream(fd, file_size, ext):
     else:
         with os.fdopen(os.dup(fd), "rb") as f:
             status, reason = check_generic_pillow_stream(f, file_size)
+    if cancel is not None and cancel.is_set():
+        raise CheckCancelled
+    if cancel is not None and cancel.is_set():
+        raise CheckCancelled
     return {"integrity": status, "integrity_reason": reason}
 

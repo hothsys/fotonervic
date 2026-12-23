@@ -8,6 +8,8 @@ import json
 import logging
 import os
 import re
+import select
+import socket
 import stat
 import subprocess
 import sys
@@ -27,7 +29,7 @@ from backend.exif import exif_scan_gen, exif_state
 from backend.exiftool import exiftool_status, start_exiftool_download
 from backend.export_destination import ExportDestinations
 from backend.formats import JPEG_EXTS, RAW_EXTS
-from backend.integrity import check_integrity_stream
+from backend.integrity import CheckCancelled, check_integrity_stream
 from backend.jobs import _cancel_job, _finish_job, _start_job
 from backend.metadata_export import (
     MAX_EXPORT_BYTES,
@@ -637,13 +639,59 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         the server-issued selection in X-Fotonervic-Selection. No caller
         path is accepted; the reader consumes the checked handle, streaming large files."""
         token = self.headers.get("X-Fotonervic-Selection", "").strip()
+        # The check runs in a worker thread while this thread watches
+        # for the client going away: a user cancel (aborted request)
+        # sets the cancel event, a worker-backed decode is terminated,
+        # and the claim releases the checked handle promptly instead
+        # of holding the file busy until the decode would have ended.
+        cancel = threading.Event()
+        outcome = {}
+
+        def run_check():
+            try:
+                with _FILE_SELECTIONS.claim(token) as claimed:
+                    if claimed is None:
+                        outcome["response"] = ({"error": "Open the photo again to check it"}, 400)
+                        return
+                    filepath, fd, size, ext = claimed
+                    outcome["response"] = (
+                        {"path": filepath, **check_integrity_stream(fd, size, ext, cancel)},
+                        200,
+                    )
+            except CheckCancelled:
+                outcome["cancelled"] = True
+            except BaseException as e:  # re-raised on the handler thread
+                outcome["error"] = e
+
+        worker = threading.Thread(target=run_check, daemon=True)
+        worker.start()
+        disconnected = False
+        while worker.is_alive():
+            readable, _, _ = select.select([self.connection], [], [], 0.05)
+            if readable:
+                try:
+                    peeked = self.connection.recv(1, socket.MSG_PEEK)
+                except OSError:
+                    peeked = b""
+                if not peeked:
+                    disconnected = True
+                    cancel.set()
+                    break
+                worker.join()
+                break
+        worker.join()
+        if disconnected or outcome.get("cancelled"):
+            return
         try:
-            with _FILE_SELECTIONS.claim(token) as claimed:
-                if claimed is None:
-                    return self._send_json({"error": "Open the photo again to check it"}, 400)
-                filepath, fd, size, ext = claimed
-                result = {"path": filepath, **check_integrity_stream(fd, size, ext)}
-            self._send_json(result)
+            if "error" in outcome:
+                raise outcome["error"]
+            payload, status = outcome["response"]
+            if status == 200:
+                self._send_json(payload)
+            else:
+                return self._send_json(payload, status)
+        except (ConnectionResetError, BrokenPipeError):
+            return
         except BusySelection as e:
             return self._send_json({"error": str(e)}, 409)
         except FileNotFoundError:

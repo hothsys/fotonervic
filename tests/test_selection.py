@@ -10,9 +10,11 @@ and get the same integrity result from the checked handle.
 import http.client
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -23,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PIL import Image
 
 from backend import server
-from backend.integrity import check_integrity
+from backend.integrity import CheckCancelled, check_integrity, check_integrity_stream
 from backend.selection import BusySelection, FileSelections, FolderSelections
 from backend.server import AppServer, ScannerHandler
 
@@ -217,9 +219,75 @@ class SelectionTest(unittest.TestCase):
         # After the active check the handle is released promptly, even
         # when the check is cancelled by an exception.
         token = selections.issue(str(self.photo), [str(self.root)])
-        with self.assertRaises(RuntimeError):
-            with selections.claim(token):
-                raise RuntimeError("cancelled")
+        with self.assertRaises(RuntimeError), selections.claim(token):
+            raise RuntimeError("cancelled")
+        os.rename(self.photo, moved)
+        os.rename(moved, self.photo)
+
+    def test_raw_worker_cancel_releases_checked_file(self):
+        # Actual cancel during a worker-backed RAW check: the dedicated
+        # worker is terminated and the claim releases the handle, so
+        # the file can be renamed at once (on Windows the active check
+        # would otherwise block the rename).
+        raw = self.root / "a.cr2"
+        raw.write_bytes(b"x" * 4096)
+        selections = FileSelections()
+        token = selections.issue(str(raw), [str(self.root)])
+        cancel = threading.Event()
+        outcome = {}
+
+        def run():
+            try:
+                with selections.claim(token) as claimed:
+                    _path, fd, size, ext = claimed
+                    outcome["result"] = check_integrity_stream(fd, size, ext, cancel)
+            except CheckCancelled:
+                outcome["cancelled"] = True
+
+        worker = threading.Thread(target=run)
+        worker.start()
+        time.sleep(0.05)  # worker process is starting/decoding
+        cancel.set()
+        worker.join(10)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(outcome.get("cancelled"))
+        moved = self.root / "moved.cr2"
+        os.rename(raw, moved)
+        os.rename(moved, raw)
+
+    def test_client_disconnect_cancels_check_and_releases(self):
+        # User cancel end to end at the HTTP layer: aborting the
+        # integrity request sets the cancel event the handler passes
+        # to the check, and the claim is released promptly.
+        self.request("POST", "/api/register-root", {"dir": str(self.root)})
+        status, body = self.request(
+            "POST", "/api/integrity-selection", {"path": str(self.photo)}
+        )
+        self.assertEqual(status, 200)
+        token = json.loads(body)["selection"]
+        started = threading.Event()
+        released = threading.Event()
+
+        def slow_check(fd, size, ext, cancel=None):
+            started.set()
+            cancel.wait(10)
+            released.set()
+            raise CheckCancelled
+
+        with mock.patch.object(server, "check_integrity_stream", slow_check):
+            sock = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+            sock.sendall(
+                (
+                    "GET /api/integrity HTTP/1.1\r\n"
+                    f"Host: localhost:{self.port}\r\n"
+                    f"X-Fotonervic-Selection: {token}\r\n"
+                    "Connection: close\r\n\r\n"
+                ).encode()
+            )
+            self.assertTrue(started.wait(10))
+            sock.close()  # the user cancels: request aborted
+            self.assertTrue(released.wait(10))
+        moved = self.root / "moved.jpg"
         os.rename(self.photo, moved)
         os.rename(moved, self.photo)
 

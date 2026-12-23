@@ -91,6 +91,8 @@ class FolderSelections(_Selections):
         if not isinstance(typed, str) or not typed.strip():
             return None
         canonical = os.path.realpath(os.path.expanduser(typed.strip()))
+        if not os.path.isabs(canonical) or canonical != os.path.normpath(canonical):
+            return None
         try:
             info = os.stat(canonical)
         except OSError:
@@ -105,6 +107,8 @@ class FolderSelections(_Selections):
         if item is None:
             return None
         canonical, identity = item
+        if not os.path.isabs(canonical) or canonical != os.path.normpath(canonical):
+            return None
         try:
             info = os.stat(canonical)
         except OSError:
@@ -123,6 +127,18 @@ def _matching_root(parent, roots):
         root = Path(os.path.realpath(root))
         if parent == root or parent.is_relative_to(root):
             return root
+    return None
+
+
+def _guarded_under(path, root):
+    """path itself when it is root or under root, else None. The
+    complete-component prefix check is what makes a later open of the
+    returned spelling safe: it cannot step outside the registered
+    root through ".." or a partial component match."""
+    root_name = str(root)
+    root_prefix = os.path.join(root_name, "")
+    if path == root_name or path.startswith(root_prefix):
+        return path
     return None
 
 
@@ -147,7 +163,10 @@ def _checked_open(filepath, roots, active=False):
     name = os.path.basename(filepath)
     if name in ("", ".", ".."):
         raise ValueError("Path is outside the scanned folders")
-    if _matching_root(parent, roots) is None:
+    root = _matching_root(parent, roots)
+    if root is None or _guarded_under(str(parent), root) is None:
+        raise ValueError("Path is outside the scanned folders")
+    if os.sep in name or (os.altsep and os.altsep in name):
         raise ValueError("Path is outside the scanned folders")
     try:
         with _open_absolute_folder(str(parent)) as dir_fd:
@@ -288,6 +307,8 @@ def _checked_open_windows(filepath, roots, active):
     probe = root
     for part in relative.parts:
         probe = probe / part
+        if _guarded_under(str(probe), root) is None:
+            raise ValueError("Path is outside the scanned folders")
         attributes = kernel32.GetFileAttributesW(str(probe))
         if attributes == 0xFFFFFFFF:
             error = ctypes.get_last_error()
@@ -302,8 +323,11 @@ def _checked_open_windows(filepath, roots, active):
         if active
         else _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE
     )
+    target = _guarded_under(str(parent / name), root)
+    if target is None:
+        raise ValueError("Path is outside the scanned folders")
     handle = kernel32.CreateFileW(
-        str(parent / name),
+        target,
         _GENERIC_READ,
         share,
         None,
@@ -316,7 +340,7 @@ def _checked_open_windows(filepath, roots, active):
         if error in (_ERROR_SHARING_VIOLATION, _ERROR_LOCK_VIOLATION):
             raise BusySelection(BUSY_MESSAGE)
         if error in (_ERROR_FILE_NOT_FOUND, _ERROR_PATH_NOT_FOUND):
-            raise FileNotFoundError(str(parent / name))
+            raise FileNotFoundError(target)
         raise ValueError("Selections support regular files only")
     try:
         info = info_type()
@@ -334,7 +358,7 @@ def _checked_open_windows(filepath, roots, active):
         elif final.startswith("\\\\?\\"):
             final = final[4:]
         final_path = Path(os.path.normpath(final))
-        if _matching_root(final_path.parent, roots) is None or (
+        if _guarded_under(str(final_path), root) is None or _matching_root(final_path.parent, roots) is None or (
             os.path.normcase(str(final_path)) != os.path.normcase(str(parent / name))
         ):
             raise ValueError("Path is outside the scanned folders")
