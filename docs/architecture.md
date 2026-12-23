@@ -79,8 +79,8 @@ Scan Directory, Exif Info, and Blur Check are generators that walk a directory, 
 | GET | `/api/scan?dir=` | SSE: Scan Directory progress and issues |
 | GET | `/api/exif-scan?dir=` | SSE: Exif Info metadata per file |
 | GET | `/api/blur-scan?dir=` | SSE: Blur Check scores per photo |
-| GET | `/api/count?dir=` | SSE: how many photos and videos a scan of the directory would process |
-| GET | `/api/integrity?path=` | Integrity check of one file |
+| GET | `/api/count?token=` | SSE: how many photos and videos a scan of the selected directory would process; the token is the server-issued folder selection from `POST /api/select-folder`, counting consumes it, and no `dir=` is accepted |
+| GET | `/api/integrity` | Integrity check of one file; the server-issued selection goes in the `X-Fotonervic-Selection` header (issued by `POST /api/integrity-selection`), and no `path=` is accepted |
 | GET | `/api/metadata-report` | Report-only metadata inspection of one JPEG/PNG file, scan-issued token in the `X-Fotonervic-Report` header; writes nothing |
 | GET | `/api/thumbnail?path=` | JPEG thumbnail, generated on demand and cached (LRU, 1000 entries) |
 | GET | `/api/preview?path=[&full=1]` | Lightbox: upright JPEG at screen size, or full resolution with `full=1` |
@@ -99,6 +99,9 @@ Scan Directory, Exif Info, and Blur Check are generators that walk a directory, 
 | POST | `/api/extract-preview` | Extract the embedded JPEG preview from a RAW file |
 | POST | `/api/repair-jpeg` | Re-encode a truncated JPEG cleanly |
 | POST | `/api/salvage-image` | Reconstruct a JPEG with a destroyed header |
+| POST | `/api/register-root` | JSON `{"dir": ...}`: re-register a saved scan's folder after a server restart; the folder must exist |
+| POST | `/api/select-folder` | JSON `{"dir": ...}`: explicit typed/browsed folder selection; returns the server-issued selection token and canonical directory. Selecting alone registers no scanned root and authorizes no later file reads; counting consumes the selection |
+| POST | `/api/integrity-selection` | JSON `{"path": ...}`: issue a fresh selection for one file under a registered root, bound to its identity, for `GET /api/integrity`; the stored pathname alone is not authorization |
 | POST | `/api/clear-cache` | Empty the thumbnail and preview caches and the browser's HTTP cache for the app |
 
 ## Request flow

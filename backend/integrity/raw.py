@@ -4,6 +4,7 @@ import contextlib
 import io
 import os
 import re
+import stat
 import tempfile
 import threading
 from pathlib import Path
@@ -17,6 +18,48 @@ from backend.tiff import (
 # ─── RAW checker ──────────────────────────────────────────────────────────────
 
 _stderr_lock = threading.Lock()
+
+
+def _rawpy_source(f):
+    """Argument to hand rawpy.imread for the checked stream f.
+
+    rawpy reads a file object whole into memory before LibRaw sees it
+    (its file-object path does an unbounded read), so a large RAW file
+    would be buffered entire in the worker on top of the decoded sensor
+    data. On POSIX, hand LibRaw "/dev/fd/<fd>" instead: that path names
+    the already-open checked descriptor, not the file's pathname, so
+    LibRaw opens, seeks, and reads the same checked inode incrementally
+    and replacing or unlinking the pathname after the checked open
+    cannot change what is decoded. The caller keeps f open for the
+    whole decode, so the descriptor number cannot be reused underneath
+    LibRaw. Where reopening /dev/fd may share the descriptor's file
+    offset (macOS), the caller seeks f to 0 first and every later read
+    of f seeks before reading, so the shared offset is harmless.
+
+    Fallback, only when there is no usable descriptor path (no real
+    descriptor, not a regular file, non-POSIX, or /dev/fd cannot be
+    opened, which the probe open below checks): return f itself. That
+    keeps the checked-handle boundary, at the documented cost of rawpy
+    buffering the whole file in memory. macOS is the supported platform
+    and takes the /dev/fd path; the fallback is for in-memory streams
+    and other platforms.
+    """
+    if os.name != "posix":
+        return f
+    try:
+        fd = f.fileno()
+    except (AttributeError, OSError, ValueError):
+        return f
+    if not isinstance(fd, int) or fd < 0:
+        return f
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return f
+        probe = os.open(f"/dev/fd/{fd}", os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return f
+    os.close(probe)
+    return f"/dev/fd/{fd}"
 
 
 def check_raw(filepath: str):
@@ -84,7 +127,10 @@ def check_raw_stream(f, file_size: int, ext: str):
                 os.close(tmp_fd)
                 try:
                     f.seek(0)
-                    with rawpy.imread(f) as raw:
+                    # Descriptor-bound path on POSIX, not the file object:
+                    # see _rawpy_source. f stays open until the decode
+                    # finishes, so /dev/fd/<fd> keeps naming this inode.
+                    with rawpy.imread(_rawpy_source(f)) as raw:
                         # Decompress (unpack) the sensor data: that's where
                         # LibRaw finds damage. Demosaicing (postprocess) works
                         # on already-decoded data, catches nothing more, and

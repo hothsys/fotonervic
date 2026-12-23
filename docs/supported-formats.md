@@ -19,7 +19,7 @@ Blur Check scores every supported format except videos.
 - **JPEG**: checks for the SOI marker (`FF D8`), looks for a Start-of-Scan marker to confirm image data exists, then does a strict Pillow decode (truncation-tolerant mode is deliberately off, so cut-short files surface as `Partial`).
 - **PNG**: verifies the 8-byte signature, that the first chunk is `IHDR`, and that `IEND` is present in the tail, then decodes.
 - **HEIC/HEIF**: walks the container's boxes without decoding to check that the structure is there and no image tile's data runs past the end of the file (truncated files are `Partial`, with the share of tiles affected), then decodes with pillow-heif.
-- **RAW (NEF/ARW)**: parses the TIFF container (IFD chain + SubIFDs) to tell whether image-data tags exist and point inside the file, then attempts a full rawpy decode and inspects LibRaw's reported corruption offset. Other RAW formats go straight to the rawpy decode.
+- **RAW (NEF/ARW)**: parses the TIFF container (IFD chain + SubIFDs) to tell whether image-data tags exist and point inside the file, then attempts a full rawpy decode and inspects LibRaw's reported corruption offset. Other RAW formats go straight to the rawpy decode. The decode reads the checked file through a descriptor-bound `/dev/fd` path on POSIX, so LibRaw seeks and reads the same checked file incrementally instead of the whole RAW file being buffered in memory first; only a stream with no usable descriptor falls back to that buffered read.
 - **Video**: walks the container structure (ISOBMFF atoms for MP4/MOV, RIFF chunks for AVI, start codes for MPEG) and flags missing essential atoms/chunks or truncation, without decoding frames.
 
 ## Optional libraries
