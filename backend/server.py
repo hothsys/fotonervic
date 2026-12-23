@@ -25,8 +25,9 @@ from backend.config import APP_DIR, APP_NAME, APP_TITLE
 from backend.exif import exif_scan_gen, exif_state
 from backend.exiftool import exiftool_status, start_exiftool_download
 from backend.export_destination import ExportDestinations
-from backend.formats import JPEG_EXTS, RAW_EXTS
+from backend.formats import HEIC_EXTS, JPEG_EXTS, RAW_EXTS
 from backend.integrity import check_integrity
+from backend.integrity.heic import check_heic
 from backend.jobs import _cancel_job, _finish_job, _start_job
 from backend.metadata_export import (
     MAX_EXPORT_BYTES,
@@ -38,7 +39,7 @@ from backend.metadata_report import ReportSelections, inspect_metadata
 from backend.preview import clear_preview_cache, get_preview
 from backend.repair import salvage_jpeg
 from backend.scan import count_media_gen, count_state, scan_directory_gen, scan_state
-from backend.scan_boundary import resolved_scan_file
+from backend.scan_boundary import open_scanned_file, resolved_scan_file
 from backend.thumbnails import (
     _THUMBNAIL_CACHE_MAX,
     _generate_thumbnail,
@@ -499,15 +500,23 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         if not filepath:
             return self._send_json({"error": "File not found"}, 404)
         roots = tuple(SCANNED_ROOTS)
+        is_heif = Path(filepath).suffix.lower() in HEIC_EXTS
         try:
-            resolved = resolved_scan_file(filepath, roots)
+            if is_heif:
+                with open_scanned_file(filepath, roots) as stream:
+                    status, reason = check_heic(stream)
+                result = {"integrity": status, "integrity_reason": reason}
+            else:
+                resolved = resolved_scan_file(filepath, roots)
         except (ValueError, RuntimeError):
             return self._send_json(
                 {"error": "Choose a regular file inside the scanned folders"}, 400
             )
         except OSError:
             return self._send_json({"error": "File not found"}, 404)
-        self._send_json({"path": filepath, **check_integrity(str(resolved), allowed_roots=roots)})
+        if not is_heif:
+            result = check_integrity(str(resolved), allowed_roots=roots)
+        self._send_json({"path": filepath, **result})
 
     def _handle_metadata_report(self):
         """Report-only metadata inspection for one scanned JPEG, PNG, or HEIC/HEIF:
@@ -533,8 +542,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         root_dir = self._query_params().get("dir", [""])[0].strip()
         if not root_dir:
             return self._send_json({"error": "No directory specified"}, 400)
-        _register_root(root_dir)
-
+        # A pre-scan count does not grant access to the files it counts. The
+        # actual scan or a saved-scan registration establishes that boundary.
         cancel = _start_job(count_state)  # cancels a count still running for an older path
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")

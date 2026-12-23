@@ -10,7 +10,7 @@ from pathlib import Path
 from backend.formats import RAW_EXTS, SUPPORTED_EXTENSIONS, VIDEO_EXTS
 from backend.integrity import check_integrity
 from backend.jobs import log_scan, run_in_threads
-from backend.scan_boundary import scan_candidate
+from backend.scan_boundary import count_scan_candidate, count_scan_folders, scan_candidate
 from backend.tiff import _has_usable_preview
 
 scan_state = {
@@ -144,22 +144,34 @@ def count_media_gen(root_dir: str, cancel: threading.Event):
 
     photos = videos = folders = 0
     start = last = time.time()
-    for _dp, _dirs, files in os.walk(root, followlinks=False):
-        if cancel.is_set():
-            return
-        folders += 1
-        for f in files:
-            ext = Path(f).suffix.lower()
-            if ext not in SUPPORTED_EXTENSIONS or not scan_candidate(root, _dp, f):
-                continue
-            if ext in VIDEO_EXTS:
-                videos += 1
-            elif ext in SUPPORTED_EXTENSIONS:
-                photos += 1
-        now = time.time()
-        if now - last >= COUNT_PROGRESS_INTERVAL:
-            last = now
-            yield {"type": "progress", "photos": photos, "videos": videos, "folders": folders}
+    try:
+        with count_scan_folders(root) as walked:
+            for directory, files, folder_fd in walked:
+                if cancel.is_set():
+                    return
+                folders += 1
+                for name in files:
+                    ext = Path(name).suffix.lower()
+                    if ext not in SUPPORTED_EXTENSIONS or not count_scan_candidate(
+                        root, directory, name, folder_fd
+                    ):
+                        continue
+                    if ext in VIDEO_EXTS:
+                        videos += 1
+                    else:
+                        photos += 1
+                now = time.time()
+                if now - last >= COUNT_PROGRESS_INTERVAL:
+                    last = now
+                    yield {
+                        "type": "progress",
+                        "photos": photos,
+                        "videos": videos,
+                        "folders": folders,
+                    }
+    except OSError:
+        yield {"type": "error", "reason": "not_found"}
+        return
     yield {
         "type": "complete",
         "photos": photos,
