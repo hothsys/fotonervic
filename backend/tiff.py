@@ -2,6 +2,7 @@
 preview extraction, shared by the RAW integrity check, thumbnails, and
 Export Preview."""
 
+import contextlib
 import io
 import os
 import struct
@@ -21,12 +22,8 @@ _TAG_MAKERNOTE = 0x927C
 _TIFF_TYPE_SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8}
 
 
-def _parse_tiff_structure(filepath: str) -> dict:
-    """Analyse the TIFF container structure of a RAW file.
-
-    Returns a dict describing what was found without reading image data.
-    """
-    result = {
+def _tiff_result():
+    return {
         "valid_header": False,
         "byte_order": None,
         "ifd_count": 0,
@@ -39,15 +36,32 @@ def _parse_tiff_structure(filepath: str) -> dict:
         "error": None,
     }
 
+
+def _parse_tiff_structure(filepath: str) -> dict:
+    """Analyse the TIFF container structure of a RAW file.
+
+    Returns a dict describing what was found without reading image data.
+    """
     try:
         file_size = os.path.getsize(filepath)
-        result["file_size"] = file_size
+        with open(filepath, "rb") as f:
+            return _parse_tiff_structure_stream(f, file_size)
+    except Exception as e:
+        result = _tiff_result()
+        result["error"] = str(e)
+        return result
 
+
+def _parse_tiff_structure_stream(f, file_size: int) -> dict:
+    """Stream form: reads only from the already-open checked file."""
+    result = _tiff_result()
+    result["file_size"] = file_size
+    try:
         if file_size < 8:
             result["error"] = "File too small for TIFF header"
             return result
-
-        with open(filepath, "rb") as f:
+        f.seek(0)
+        with contextlib.nullcontext():  # stream already open; reader seeks it
             # ── Header ──────────────────────────────────────────────
             header = f.read(8)
             if len(header) < 8:
@@ -275,10 +289,19 @@ def _find_best_embedded_preview(filepath: str):
     """
     try:
         file_size = os.path.getsize(filepath)
+        with open(filepath, "rb") as f:
+            return _find_best_embedded_preview_stream(f, file_size)
+    except Exception:
+        return None
+
+
+def _find_best_embedded_preview_stream(f, file_size: int):
+    """Stream form: reads only from the already-open checked file."""
+    try:
         if file_size < 8:
             return None
-
-        with open(filepath, "rb") as f:
+        f.seek(0)
+        with contextlib.nullcontext():  # stream already open; reader seeks it
             header = f.read(8)
             byte_order = header[0:2]
             if byte_order == b"II":

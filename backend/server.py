@@ -27,6 +27,7 @@ from backend.exif import exif_scan_gen, exif_state
 from backend.exiftool import exiftool_status, start_exiftool_download
 from backend.export_destination import ExportDestinations
 from backend.formats import JPEG_EXTS, RAW_EXTS
+from backend.integrity import check_integrity_stream
 from backend.jobs import _cancel_job, _finish_job, _start_job
 from backend.metadata_export import (
     MAX_EXPORT_BYTES,
@@ -39,10 +40,10 @@ from backend.preview import clear_preview_cache, get_preview
 from backend.repair import salvage_jpeg
 from backend.scan import count_media_gen, count_state, scan_directory_gen, scan_state
 from backend.selection import (
+    BusySelection,
     FileSelections,
     FolderSelections,
     UnsupportedSelection,
-    check_snapshot_integrity,
 )
 from backend.thumbnails import (
     _THUMBNAIL_CACHE_MAX,
@@ -621,6 +622,8 @@ class ScannerHandler(SimpleHTTPRequestHandler):
             return self._send_json({"error": "File not found"}, 404)
         try:
             token = _FILE_SELECTIONS.issue(filepath, list(SCANNED_ROOTS))
+        except BusySelection as e:
+            return self._send_json({"error": str(e)}, 409)
         except FileNotFoundError:
             return self._send_json({"error": "File not found"}, 404)
         except UnsupportedSelection as e:
@@ -632,20 +635,23 @@ class ScannerHandler(SimpleHTTPRequestHandler):
     def _handle_integrity(self):
         """Integrity check for one selected file: GET /api/integrity with
         the server-issued selection in X-Fotonervic-Selection. No caller
-        path is accepted; the reader consumes the checked snapshot."""
+        path is accepted; the reader consumes the checked handle, streaming large files."""
         token = self.headers.get("X-Fotonervic-Selection", "").strip()
         try:
-            claimed = _FILE_SELECTIONS.claim_snapshot(token)
+            with _FILE_SELECTIONS.claim(token) as claimed:
+                if claimed is None:
+                    return self._send_json({"error": "Open the photo again to check it"}, 400)
+                filepath, fd, size, ext = claimed
+                result = {"path": filepath, **check_integrity_stream(fd, size, ext)}
+            self._send_json(result)
+        except BusySelection as e:
+            return self._send_json({"error": str(e)}, 409)
         except FileNotFoundError:
             return self._send_json({"error": "File not found"}, 404)
         except UnsupportedSelection as e:
             return self._send_json({"error": str(e)}, 422)
         except ValueError as e:
             return self._send_json({"error": str(e)}, 400)
-        if claimed is None:
-            return self._send_json({"error": "Open the photo again to check it"}, 400)
-        filepath, data = claimed
-        self._send_json({"path": filepath, **check_snapshot_integrity(filepath, data)})
 
     def _handle_metadata_report(self):
         """Report-only metadata inspection for one scanned JPEG/PNG file:

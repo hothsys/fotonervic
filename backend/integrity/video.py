@@ -1,5 +1,6 @@
 """Video integrity checks (MP4/MOV/M4V, AVI, MPEG) and their dispatcher."""
 
+import contextlib
 import os
 import struct
 from pathlib import Path
@@ -32,6 +33,18 @@ _KNOWN_ATOMS = {
 def check_mp4(filepath: str):
     try:
         file_size = os.path.getsize(filepath)
+        with contextlib.nullcontext():  # stream already open; reader seeks it
+            return check_mp4_stream(f, file_size)
+    except PermissionError:
+        return "error", "Permission denied reading file"
+    except Exception as e:
+        return "error", f"Unexpected error: {e!s}"
+
+
+def check_mp4_stream(f, file_size: int):
+    """Stream form: reads only from the already-open checked file."""
+    try:
+        f.seek(0)
 
         if file_size == 0:
             return "empty", "File is empty (0 bytes)"
@@ -39,7 +52,7 @@ def check_mp4(filepath: str):
         if file_size < 8:
             return "corrupt", f"File too small to be valid MP4/MOV ({file_size} bytes)"
 
-        with open(filepath, "rb") as f:
+        with contextlib.nullcontext():  # stream already open; reader seeks it
             has_moov = False
             has_mdat = False
             offset = 0
@@ -130,6 +143,18 @@ def check_mp4(filepath: str):
 def check_avi(filepath: str):
     try:
         file_size = os.path.getsize(filepath)
+        with contextlib.nullcontext():  # stream already open; reader seeks it
+            return check_avi_stream(f, file_size)
+    except PermissionError:
+        return "error", "Permission denied reading file"
+    except Exception as e:
+        return "error", f"Unexpected error: {e!s}"
+
+
+def check_avi_stream(f, file_size: int):
+    """Stream form: reads only from the already-open checked file."""
+    try:
+        f.seek(0)
 
         if file_size == 0:
             return "empty", "File is empty (0 bytes)"
@@ -137,7 +162,7 @@ def check_avi(filepath: str):
         if file_size < 12:
             return "corrupt", f"File too small to be valid AVI ({file_size} bytes)"
 
-        with open(filepath, "rb") as f:
+        with contextlib.nullcontext():  # stream already open; reader seeks it
             header = f.read(12)
 
             # RIFF header + AVI type
@@ -203,6 +228,18 @@ _MPEG_START_CODES = set(range(0xB9, 0x100))  # 0xB9..0xFF
 def check_mpeg(filepath: str):
     try:
         file_size = os.path.getsize(filepath)
+        with contextlib.nullcontext():  # stream already open; reader seeks it
+            return check_mpeg_stream(f, file_size)
+    except PermissionError:
+        return "error", "Permission denied reading file"
+    except Exception as e:
+        return "error", f"Unexpected error: {e!s}"
+
+
+def check_mpeg_stream(f, file_size: int):
+    """Stream form: reads only from the already-open checked file."""
+    try:
+        f.seek(0)
 
         if file_size == 0:
             return "empty", "File is empty (0 bytes)"
@@ -210,7 +247,7 @@ def check_mpeg(filepath: str):
         if file_size < 12:
             return "corrupt", f"File too small to be valid MPEG ({file_size} bytes)"
 
-        with open(filepath, "rb") as f:
+        with contextlib.nullcontext():  # stream already open; reader seeks it
             # Check for MPEG pack start code (00 00 01 BA)
             header = f.read(4)
             if header != b"\x00\x00\x01\xba":
@@ -272,4 +309,14 @@ def check_video(filepath: str):
         return check_avi(filepath)
     elif ext in MPEG_EXTS:
         return check_mpeg(filepath)
+    return "error", "Unknown video format"
+
+
+def check_video_stream(f, file_size: int, ext: str):
+    if ext in MP4_EXTS:
+        return check_mp4_stream(f, file_size)
+    elif ext in AVI_EXTS:
+        return check_avi_stream(f, file_size)
+    elif ext in MPEG_EXTS:
+        return check_mpeg_stream(f, file_size)
     return "error", "Unknown video format"

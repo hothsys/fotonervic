@@ -9,7 +9,10 @@ import threading
 from pathlib import Path
 
 from backend.formats import NEF_EXTS, TIFF_RAW_EXTS
-from backend.tiff import _find_best_embedded_preview, _parse_tiff_structure
+from backend.tiff import (
+    _find_best_embedded_preview_stream,
+    _parse_tiff_structure_stream,
+)
 
 # ─── RAW checker ──────────────────────────────────────────────────────────────
 
@@ -20,6 +23,19 @@ def check_raw(filepath: str):
     try:
         file_size = os.path.getsize(filepath)
         ext = Path(filepath).suffix.lower()
+        with open(filepath, "rb") as f:
+            return check_raw_stream(f, file_size, ext)
+    except PermissionError:
+        return "error", "Permission denied reading file"
+    except Exception as e:
+        return "error", f"Unexpected error: {e!s}"
+
+
+def check_raw_stream(f, file_size: int, ext: str):
+    """Stream form: reads only from the already-open checked file. The
+    worker receives a duplicated handle, never a path to reopen."""
+    try:
+        f.seek(0)
 
         if file_size == 0:
             return "empty", "File is empty (0 bytes)"
@@ -27,7 +43,7 @@ def check_raw(filepath: str):
         # ── Structural analysis for TIFF-based RAW (NEF / ARW) ──────
         tiff = None
         if ext in TIFF_RAW_EXTS:
-            tiff = _parse_tiff_structure(filepath)
+            tiff = _parse_tiff_structure_stream(f, file_size)
             fmt_name = "NEF" if ext in NEF_EXTS else "ARW"
 
             if not tiff["valid_header"]:
@@ -67,7 +83,8 @@ def check_raw(filepath: str):
                 os.dup2(tmp_fd, 2)
                 os.close(tmp_fd)
                 try:
-                    with rawpy.imread(filepath) as raw:
+                    f.seek(0)
+                    with rawpy.imread(f) as raw:
                         # Decompress (unpack) the sensor data: that's where
                         # LibRaw finds damage. Demosaicing (postprocess) works
                         # on already-decoded data, catches nothing more, and
@@ -100,7 +117,8 @@ def check_raw(filepath: str):
             try:
                 from PIL import Image
 
-                img = Image.open(filepath)
+                f.seek(0)
+                img = Image.open(f)
                 img.load()
                 return "ok", None
             except Exception as e:
@@ -141,15 +159,14 @@ def check_raw(filepath: str):
                     return f" (~{corrupt_pct}% of file corrupted)"
                 return ""
 
-            preview = _find_best_embedded_preview(filepath)
+            preview = _find_best_embedded_preview_stream(f, file_size)
             if preview:
                 pw, ph, p_off, p_len = preview
                 try:
                     from PIL import Image as _PImg
 
-                    with open(filepath, "rb") as _pf:
-                        _pf.seek(p_off)
-                        _pdata = _pf.read(p_len)
+                    f.seek(p_off)
+                    _pdata = f.read(p_len)
                     _pimg = _PImg.open(io.BytesIO(_pdata))
                     _pimg.load()
                     is_full_res = pw >= 2000 and ph >= 1500
@@ -179,7 +196,8 @@ def check_raw(filepath: str):
             try:
                 from PIL import Image
 
-                img = Image.open(filepath)
+                f.seek(0)
+                img = Image.open(f)
                 img.load()
                 w, h = img.size
                 if w >= 2000 and h >= 1500 and is_minor:

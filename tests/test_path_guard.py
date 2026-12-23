@@ -2,7 +2,8 @@
 
 The thumbnail, preview, extract-preview, repair-jpeg and salvage-image
 endpoints take a client-supplied path; integrity takes a server-issued
-selection issued only for a checked file under a registered folder. They now refuse (400) any path outside a
+selection issued only for a checked file under a registered folder.
+They now refuse (400) any path outside a
 folder that was scanned in this server run or registered again by the page for a
 saved scan.
 
@@ -73,7 +74,7 @@ class PathGuardTest(unittest.TestCase):
     def integrity(self, path):
         # Integrity consumes a server-issued selection (#131): opening the
         # row issues it after the checked containment test, then the
-        # integrity route reads the checked snapshot.
+        # integrity route reads the checked handle.
         status = self.request("POST", "/api/integrity-selection", {"path": str(path)})
         return status
 

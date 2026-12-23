@@ -4,7 +4,7 @@ Folder selection is separate from counting and grants no file reads.
 Integrity consumes a server-issued selection bound to a checked file
 identity. The deciding case is a restart with existing saved history:
 register the saved folder without enumerating it, open one saved row,
-and get the same integrity result from the checked snapshot.
+and get the same integrity result from the checked handle.
 """
 
 import http.client
@@ -24,7 +24,7 @@ from PIL import Image
 
 from backend import server
 from backend.integrity import check_integrity
-from backend.selection import FileSelections, FolderSelections
+from backend.selection import BusySelection, FileSelections, FolderSelections
 from backend.server import AppServer, ScannerHandler
 
 
@@ -149,10 +149,114 @@ class SelectionTest(unittest.TestCase):
 
     def test_unsupported_format_fails_closed(self):
         self.request("POST", "/api/register-root", {"dir": str(self.root)})
+        note = self.root / "a.txt"
+        note.write_bytes(b"x" * 64)
+        status, _ = self.integrity_via_selection(note)
+        self.assertEqual(status, 422)
+
+    def test_heic_raw_and_video_selections_are_checked(self):
+        self.request("POST", "/api/register-root", {"dir": str(self.root)})
+        # Minimal HEIF container: ftyp plus an empty meta box. Without a
+        # HEIF decoder the result is unsupported, but the selection is
+        # accepted and checked from the handle, never refused by format.
+        heic = self.root / "a.heic"
+        heic.write_bytes(
+            (24).to_bytes(4, "big") + b"ftyp" + b"heic" + b"\0\0\0\0" + b"heic" + b"mif1"
+            + (12).to_bytes(4, "big") + b"meta" + b"\0\0\0\0"
+        )
+        status, result = self.integrity_via_selection(heic)
+        self.assertEqual(status, 200)
+        self.assertIn(result["integrity"], ("ok", "unsupported", "corrupt"))
+        # RAW goes through the worker from a duplicated handle.
         raw = self.root / "a.cr2"
         raw.write_bytes(b"x" * 64)
-        status, _ = self.integrity_via_selection(raw)
-        self.assertEqual(status, 422)
+        status, result = self.integrity_via_selection(raw)
+        self.assertEqual(status, 200)
+        self.assertNotEqual(result["integrity"], "ok")
+        # Video structure is walked by seeking, not by loading the file.
+        video = self.root / "a.mp4"
+        video.write_bytes(
+            (16).to_bytes(4, "big") + b"ftyp" + b"isom" + b"\0\0\0\0"
+            + (8).to_bytes(4, "big") + b"mdat"
+            + (8).to_bytes(4, "big") + b"moov"
+        )
+        status, result = self.integrity_via_selection(video)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["integrity"], "ok")
+
+    def test_large_file_streams_without_snapshot_cap(self):
+        self.request("POST", "/api/register-root", {"dir": str(self.root)})
+        video = self.root / "big.mp4"
+        size = 300 * 1024 * 1024
+        with open(video, "wb") as f:
+            f.write((16).to_bytes(4, "big") + b"ftyp" + b"isom" + b"\0\0\0\0")
+            f.write((size - 24).to_bytes(4, "big") + b"mdat")
+            f.seek(size - 8)
+            f.write((8).to_bytes(4, "big") + b"moov")
+        status, result = self.integrity_via_selection(video)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["integrity"], "ok")
+
+    def test_open_selection_never_blocks_and_claim_releases(self):
+        selections = FileSelections()
+        token = selections.issue(str(self.photo), [str(self.root)])
+        # Merely opening the saved selection holds no handle: the file
+        # can be renamed and renamed back.
+        moved = self.root / "moved.jpg"
+        os.rename(self.photo, moved)
+        os.rename(moved, self.photo)
+        # The rename was not blocked; identity binding still notices it
+        # where the platform records it, so reissue before claiming.
+        token = selections.issue(str(self.photo), [str(self.root)])
+        with selections.claim(token) as claimed:
+            self.assertIsNotNone(claimed)
+            _path, fd, size, ext = claimed
+            self.assertEqual(ext, ".jpg")
+            self.assertGreater(size, 0)
+            self.assertTrue(os.read(fd, 2))
+        # After the active check the handle is released promptly, even
+        # when the check is cancelled by an exception.
+        token = selections.issue(str(self.photo), [str(self.root)])
+        with self.assertRaises(RuntimeError):
+            with selections.claim(token):
+                raise RuntimeError("cancelled")
+        os.rename(self.photo, moved)
+        os.rename(moved, self.photo)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows sharing semantics")
+    def test_windows_active_check_blocks_edit_but_open_selection_does_not(self):
+        selections = FileSelections()
+        token = selections.issue(str(self.photo), [str(self.root)])
+        moved = self.root / "moved.jpg"
+        os.rename(self.photo, moved)  # open selection: no block
+        os.rename(moved, self.photo)
+        with selections.claim(token):
+            with self.assertRaises(OSError):
+                os.rename(self.photo, moved)
+            with self.assertRaises(OSError):
+                os.unlink(self.photo)
+        os.rename(self.photo, moved)  # released promptly
+        os.rename(moved, self.photo)
+        # A second active check on a busy file gets the clear busy error
+        # only when sharing denies it; the same selection re-claimed
+        # after release works.
+        with selections.claim(token) as claimed:
+            self.assertIsNotNone(claimed)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows junction semantics")
+    def test_windows_junction_escape_fails_closed(self):
+        import subprocess
+
+        outside_dir = self.other
+        junction = self.root / "junction"
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(junction), str(outside_dir)],
+            check=True,
+            capture_output=True,
+        )
+        selections = FileSelections()
+        with self.assertRaises((ValueError, BusySelection)):
+            selections.issue(str(junction / "b.jpg"), [str(self.root)])
 
     def test_typed_folder_count_preserved_and_grants_no_reads(self):
         status, body = self.request("POST", "/api/select-folder", {"dir": str(self.root)})
