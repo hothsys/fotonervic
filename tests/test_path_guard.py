@@ -1,7 +1,8 @@
 """Regression tests for fotonervic #84: the file endpoints only open scanned folders.
 
-The thumbnail, preview, integrity, extract-preview, repair-jpeg and salvage-image
-endpoints take a client-supplied path. They now refuse (400) any path outside a
+The thumbnail, preview, extract-preview, repair-jpeg and salvage-image
+endpoints take a client-supplied path; integrity takes a server-issued
+selection issued only for a checked file under a registered folder. They now refuse (400) any path outside a
 folder that was scanned in this server run or registered again by the page for a
 saved scan.
 
@@ -70,8 +71,11 @@ class PathGuardTest(unittest.TestCase):
             conn.close()
 
     def integrity(self, path):
-        with mock.patch("backend.server.check_integrity", return_value={}):
-            return self.request("GET", f"/api/integrity?path={quote(str(path))}")
+        # Integrity consumes a server-issued selection (#131): opening the
+        # row issues it after the checked containment test, then the
+        # integrity route reads the checked snapshot.
+        status = self.request("POST", "/api/integrity-selection", {"path": str(path)})
+        return status
 
     def register(self, path):
         return self.request("POST", "/api/register-root", {"dir": str(path)})
