@@ -319,9 +319,7 @@ def _checked_open_windows(filepath, roots, active):
             raise ValueError("Path is outside the scanned folders")
 
     share = (
-        _FILE_SHARE_READ
-        if active
-        else _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE
+        _FILE_SHARE_READ if active else _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE
     )
     target = _guarded_under(str(parent / name), root)
     if target is None:
@@ -358,8 +356,10 @@ def _checked_open_windows(filepath, roots, active):
         elif final.startswith("\\\\?\\"):
             final = final[4:]
         final_path = Path(os.path.normpath(final))
-        if _guarded_under(str(final_path), root) is None or _matching_root(final_path.parent, roots) is None or (
-            os.path.normcase(str(final_path)) != os.path.normcase(str(parent / name))
+        if (
+            _guarded_under(str(final_path), root) is None
+            or _matching_root(final_path.parent, roots) is None
+            or (os.path.normcase(str(final_path)) != os.path.normcase(str(parent / name)))
         ):
             raise ValueError("Path is outside the scanned folders")
         identity = _windows_identity(info)

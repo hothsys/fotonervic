@@ -147,6 +147,7 @@ def check_image(filepath: str):
     else:
         return check_generic_pillow(filepath)
 
+
 class CheckCancelled(Exception):
     """The user cancelled the check; the checked handle is released."""
 
@@ -303,4 +304,3 @@ def check_integrity_stream(fd, file_size, ext, cancel=None):
     if cancel is not None and cancel.is_set():
         raise CheckCancelled
     return {"integrity": status, "integrity_reason": reason}
-

@@ -163,8 +163,15 @@ class SelectionTest(unittest.TestCase):
         # accepted and checked from the handle, never refused by format.
         heic = self.root / "a.heic"
         heic.write_bytes(
-            (24).to_bytes(4, "big") + b"ftyp" + b"heic" + b"\0\0\0\0" + b"heic" + b"mif1"
-            + (12).to_bytes(4, "big") + b"meta" + b"\0\0\0\0"
+            (24).to_bytes(4, "big")
+            + b"ftyp"
+            + b"heic"
+            + b"\0\0\0\0"
+            + b"heic"
+            + b"mif1"
+            + (12).to_bytes(4, "big")
+            + b"meta"
+            + b"\0\0\0\0"
         )
         status, result = self.integrity_via_selection(heic)
         self.assertEqual(status, 200)
@@ -178,9 +185,14 @@ class SelectionTest(unittest.TestCase):
         # Video structure is walked by seeking, not by loading the file.
         video = self.root / "a.mp4"
         video.write_bytes(
-            (16).to_bytes(4, "big") + b"ftyp" + b"isom" + b"\0\0\0\0"
-            + (8).to_bytes(4, "big") + b"mdat"
-            + (8).to_bytes(4, "big") + b"moov"
+            (16).to_bytes(4, "big")
+            + b"ftyp"
+            + b"isom"
+            + b"\0\0\0\0"
+            + (8).to_bytes(4, "big")
+            + b"mdat"
+            + (8).to_bytes(4, "big")
+            + b"moov"
         )
         status, result = self.integrity_via_selection(video)
         self.assertEqual(status, 200)
@@ -260,9 +272,7 @@ class SelectionTest(unittest.TestCase):
         # integrity request sets the cancel event the handler passes
         # to the check, and the claim is released promptly.
         self.request("POST", "/api/register-root", {"dir": str(self.root)})
-        status, body = self.request(
-            "POST", "/api/integrity-selection", {"path": str(self.photo)}
-        )
+        status, body = self.request("POST", "/api/integrity-selection", {"path": str(self.photo)})
         self.assertEqual(status, 200)
         token = json.loads(body)["selection"]
         started = threading.Event()
