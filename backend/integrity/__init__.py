@@ -133,6 +133,14 @@ def check_integrity(filepath: str) -> dict:
 
 
 def check_image(filepath: str):
+    # Scan paths are normalized and checked under their own parent
+    # component before any reader opens them; the selection route
+    # never reaches here, it reads the checked handle instead.
+    filepath = os.path.normpath(filepath)
+    parent_name = os.path.dirname(filepath)
+    parent_prefix = os.path.join(parent_name, "")
+    if parent_name and not filepath.startswith(parent_prefix):
+        return "error", "Invalid file path"
     ext = Path(filepath).suffix.lower()
     if ext in VIDEO_EXTS:
         return check_video(filepath)
