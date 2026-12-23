@@ -84,29 +84,36 @@ class FolderSelections(_Selections):
 
         The typed folder is the user's own choice in this local app, the
         same choice counting accepted before selections existed. It is
-        canonicalized once here; selecting it registers no scanned root
-        and grants no later file reads.
+        canonicalized once here and opened component by component to
+        prove it is an existing folder, bound to that folder identity;
+        selecting it registers no scanned root and grants no later
+        file reads.
         """
         if not isinstance(typed, str) or not typed.strip():
             return None
         canonical = os.path.realpath(os.path.expanduser(typed.strip()))
         if not os.path.isabs(canonical):
             return None
-        if not os.path.isdir(canonical):
-            # An existing non-folder gets its own reason so the page can
-            # say so; anything else is simply not an existing directory.
-            if os.path.exists(canonical):
-                raise ValueError("not_dir")
+        try:
+            with _open_absolute_folder(canonical) as dir_fd:
+                identity = _identity(os.fstat(dir_fd))[:2]
+        except NotADirectoryError:
+            raise ValueError("not_dir") from None
+        except (OSError, UnsafeExport):
             return None
-        return self._put((canonical,)), canonical
+        return self._put((canonical, identity)), canonical
 
     def claim(self, token):
-        """The selected folder, or None if unknown, expired, or gone."""
+        """The selected folder, or None if unknown, expired, or replaced."""
         item = self._get(token)
         if item is None:
             return None
-        (canonical,) = item
-        if not os.path.isdir(canonical):
+        canonical, identity = item
+        try:
+            with _open_absolute_folder(canonical) as dir_fd:
+                if _identity(os.fstat(dir_fd))[:2] != identity:
+                    return None
+        except (OSError, UnsafeExport):
             return None
         return canonical
 
@@ -156,10 +163,13 @@ def _checked_open(filepath, roots):
                 flags |= os.O_CLOEXEC
             if hasattr(os, "O_NONBLOCK"):
                 flags |= os.O_NONBLOCK
-            if checked.startswith(root_prefix):
-                fd = os.open(os.path.basename(checked), flags, dir_fd=dir_fd)
-            else:
-                raise ValueError("Path is outside the scanned folders")
+            # Open the entry as named by the checked folder itself, not
+            # the caller spelling: the name must match an entry in the
+            # folder descriptor already walked component by component.
+            entry = next((e for e in os.listdir(dir_fd) if e == name), None)
+            if entry is None:
+                raise FileNotFoundError(checked)
+            fd = os.open(entry, flags, dir_fd=dir_fd)
     except FileNotFoundError:
         raise
     except UnsafeExport as exc:
