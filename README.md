@@ -12,6 +12,8 @@ Built for data recovery scenarios where hundreds or thousands of photos have bee
 
 ## Quick Start
 
+macOS is the only supported platform. The automated test suite runs on macOS. Windows and Linux can be tried from source using the steps below, but end-user operation on those platforms is not verified.
+
 Requires Python 3.12+. Everything else installs itself on first launch into a `.venv/` in the project folder, which takes 5 to 30 seconds. Foto Nerve Shatter runs as a local web server at [http://localhost:5900](http://localhost:5900) and opens your browser when it starts.
 
 - **macOS:** double-click **`FotoNerveShatter.app`** in the project folder. Double-click it again to stop it or reopen the browser.
