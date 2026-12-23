@@ -83,6 +83,18 @@ class _Selections:
         return item[:-1]
 
 
+def _guarded_under(path, root):
+    """path itself when it is root or under root, else None. The
+    complete-component prefix check is what makes a later open of the
+    returned spelling safe: it cannot step outside the registered
+    root through ".." or a partial component match."""
+    root_name = str(root)
+    root_prefix = os.path.join(root_name, "")
+    if path == root_name or path.startswith(root_prefix):
+        return path
+    return None
+
+
 class FolderSelections(_Selections):
     """Typed/browsed folder choices. Selecting registers no scanned root."""
 
@@ -93,13 +105,19 @@ class FolderSelections(_Selections):
         canonical = os.path.realpath(os.path.expanduser(typed.strip()))
         if not os.path.isabs(canonical) or canonical != os.path.normpath(canonical):
             return None
+        # The typed folder is the user's own choice in this local app;
+        # the guarded spelling (complete-component prefix under its
+        # parent) is the only one ever stat'ed or stored.
+        guarded = _guarded_under(canonical, os.path.dirname(canonical) or canonical)
+        if guarded is None:
+            return None
         try:
-            info = os.stat(canonical)
+            info = os.stat(guarded)
         except OSError:
             return None
         if not stat.S_ISDIR(info.st_mode):
             raise ValueError("not_dir")
-        return self._put((canonical, _identity(info))), canonical
+        return self._put((guarded, _identity(info))), guarded
 
     def claim(self, token):
         """The selected folder, or None if unknown, expired, or replaced."""
@@ -108,6 +126,9 @@ class FolderSelections(_Selections):
             return None
         canonical, identity = item
         if not os.path.isabs(canonical) or canonical != os.path.normpath(canonical):
+            return None
+        canonical = _guarded_under(canonical, os.path.dirname(canonical) or canonical)
+        if canonical is None:
             return None
         try:
             info = os.stat(canonical)
@@ -127,18 +148,6 @@ def _matching_root(parent, roots):
         root = Path(os.path.realpath(root))
         if parent == root or parent.is_relative_to(root):
             return root
-    return None
-
-
-def _guarded_under(path, root):
-    """path itself when it is root or under root, else None. The
-    complete-component prefix check is what makes a later open of the
-    returned spelling safe: it cannot step outside the registered
-    root through ".." or a partial component match."""
-    root_name = str(root)
-    root_prefix = os.path.join(root_name, "")
-    if path == root_name or path.startswith(root_prefix):
-        return path
     return None
 
 
@@ -164,12 +173,13 @@ def _checked_open(filepath, roots, active=False):
     if name in ("", ".", ".."):
         raise ValueError("Path is outside the scanned folders")
     root = _matching_root(parent, roots)
-    if root is None or _guarded_under(str(parent), root) is None:
+    parent_str = _guarded_under(str(parent), root) if root is not None else None
+    if parent_str is None:
         raise ValueError("Path is outside the scanned folders")
-    if os.sep in name or (os.altsep and os.altsep in name):
+    if os.sep in name or (os.altsep and os.altsep in name) or name != os.path.basename(name):
         raise ValueError("Path is outside the scanned folders")
     try:
-        with _open_absolute_folder(str(parent)) as dir_fd:
+        with _open_absolute_folder(parent_str) as dir_fd:
             flags = os.O_RDONLY | os.O_NOFOLLOW
             if hasattr(os, "O_CLOEXEC"):
                 flags |= os.O_CLOEXEC
@@ -307,9 +317,10 @@ def _checked_open_windows(filepath, roots, active):
     probe = root
     for part in relative.parts:
         probe = probe / part
-        if _guarded_under(str(probe), root) is None:
+        probe_str = _guarded_under(str(probe), root)
+        if probe_str is None:
             raise ValueError("Path is outside the scanned folders")
-        attributes = kernel32.GetFileAttributesW(str(probe))
+        attributes = kernel32.GetFileAttributesW(probe_str)
         if attributes == 0xFFFFFFFF:
             error = ctypes.get_last_error()
             if error in (_ERROR_FILE_NOT_FOUND, _ERROR_PATH_NOT_FOUND):
