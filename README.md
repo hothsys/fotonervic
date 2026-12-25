@@ -21,7 +21,7 @@ open fotonervic
 
 On a new Mac, the first command may ask to install the Command Line Developer Tools. Click **Install**, wait for it to finish, then run the commands again.
 
-Requires Python 3.12+ ([python.org](https://www.python.org/downloads/macos/); the Python in Apple's Command Line Tools is too old). Everything else installs itself on first launch into a `.venv/` in the project folder, which takes 5 to 30 seconds. Foto Nerve Shatter runs as a local web server at [http://localhost:5900](http://localhost:5900) and opens your browser when it starts.
+Requires Python 3.12 to 3.14 ([python.org](https://www.python.org/downloads/macos/); pick a 3.14 release). The Python in Apple's Command Line Tools is too old, and on 3.15 Blur Check's AI model can't be installed yet. Everything else installs itself on first launch into a `.venv/` in the project folder, which takes 5 to 30 seconds. Foto Nerve Shatter runs as a local web server at [http://localhost:5900](http://localhost:5900) and opens your browser when it starts.
 
 To start, double-click **`FotoNerveShatter.app`** in the folder that opens. Double-click it again to stop it or reopen the browser.
 
