@@ -12,13 +12,18 @@ Built for data recovery scenarios where hundreds or thousands of photos have bee
 
 ## Quick Start
 
-macOS is the only supported platform. The automated test suite runs on macOS. Windows and Linux can be tried from source using the steps below, but end-user operation on those platforms is not verified.
+macOS only. Install with git, which avoids the macOS block on downloaded ZIP files. In Terminal:
 
-Requires Python 3.12+ ([python.org](https://www.python.org/downloads/macos/); the Python in Apple's Command Line Tools is too old). On a new Mac, `./server.sh start` offers to install those tools, then tells you if Python is still needed. Everything else installs itself on first launch into a `.venv/` in the project folder, which takes 5 to 30 seconds. Foto Nerve Shatter runs as a local web server at [http://localhost:5900](http://localhost:5900) and opens your browser when it starts.
+```sh
+git clone https://github.com/hothsys/fotonervic.git
+open fotonervic
+```
 
-- **macOS:** double-click **`FotoNerveShatter.app`** in the project folder. Double-click it again to stop it or reopen the browser.
-- **Linux:** from the project folder, run `./server.sh start` (stop with `./server.sh stop`).
-- **Windows:** from the project folder, run `python app.py` (use `py app.py` if `python` isn't found). Press **Ctrl+C** to stop.
+On a new Mac, the first command may ask to install the Command Line Developer Tools. Click **Install**, wait for it to finish, then run the commands again.
+
+Requires Python 3.12+. Everything else installs itself on first launch into a `.venv/` in the project folder, which takes 5 to 30 seconds. Foto Nerve Shatter runs as a local web server at [http://localhost:5900](http://localhost:5900) and opens your browser when it starts.
+
+Then double-click **`FotoNerveShatter.app`** in the folder that opens. Double-click it again to stop it or reopen the browser.
 
 Gatekeeper prompts on another Mac, changing the port, the full requirements list and the rest are in [Getting started](docs/getting-started.md).
 
@@ -28,7 +33,7 @@ Full documentation lives in the [`docs/`](docs/) folder:
 
 | Page | What it covers |
 | --- | --- |
-| [Getting started](docs/getting-started.md) | Starting and stopping on macOS, Linux and Windows, first launch, requirements |
+| [Getting started](docs/getting-started.md) | Starting and stopping, first launch, requirements |
 | [Features](docs/features.md) | Feature overview and the supported formats table |
 | [Issue types](docs/issue-types.md) | What each status means, how it's decided, RAW tail damage, corruption percentage |
 | [Recovery techniques](docs/recovery.md) | Repair JPEG, Salvage Image, and Export Preview in detail |
