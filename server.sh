@@ -58,6 +58,47 @@ open_browser() {
   fi
 }
 
+# On a new Mac this path is only a placeholder until the Command Line Tools are in.
+APPLE_PYTHON="${APPLE_PYTHON:-/usr/bin/python3}"
+CLT_INSTALLER="Install Command Line Developer Tools"
+
+ensure_command_line_tools() {
+  # Only when python3 is Apple's placeholder. A Mac with its own Python, and
+  # Linux, never see the installer.
+  [[ "$(uname -s)" == Darwin ]] || return 0
+  [[ "$(command -v python3 || true)" == "$APPLE_PYTHON" ]] || return 0
+  xcode-select -p >/dev/null 2>&1 && return 0
+
+  local rerun="Run xcode-select --install, click Install, then run $0 start again."
+  echo "Apple's Command Line Tools are missing. Starting the installer..."
+  if ! xcode-select --install && ! pgrep -f "$CLT_INSTALLER" >/dev/null 2>&1; then
+    echo "The installer did not start. $rerun" >&2
+    return 1
+  fi
+
+  local poll="${CLT_POLL_SECONDS:-5}" limit="${CLT_WAIT_SECONDS:-3600}"
+  local started=$SECONDS seen=0 gone=0
+  echo "Click Install in Apple's dialog (enter your password if asked). Waiting for it to finish..."
+  until xcode-select -p >/dev/null 2>&1; do
+    if pgrep -f "$CLT_INSTALLER" >/dev/null 2>&1; then
+      seen=1 gone=0
+    elif (( seen )); then
+      gone=$((gone + 1))
+    fi
+    # The dialog was open and has stayed closed: cancelled.
+    if (( gone >= 3 )); then
+      echo "The install was closed before it finished. $rerun" >&2
+      return 1
+    fi
+    if (( SECONDS - started >= limit )); then
+      echo "Gave up waiting for the Command Line Tools. $rerun" >&2
+      return 1
+    fi
+    sleep "$poll"
+  done
+  echo "Command Line Tools installed."
+}
+
 start() {
   local port="${1:-$DEFAULT_PORT}"
   local pid
@@ -66,6 +107,7 @@ start() {
     open_browser "http://localhost:$(cat "$PORT_FILE")"
     return 0
   fi
+  ensure_command_line_tools || return 1
   if port_in_use "$port"; then
     echo "Port $port is already in use by another program. Try: $0 start <port>" >&2
     return 1
