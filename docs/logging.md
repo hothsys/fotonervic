@@ -7,7 +7,7 @@ Foto Nerve Shatter logs through Python's standard `logging` module, set up once 
 | Destination | What it has |
 |---|---|
 | **`~/Library/Logs/FotoNerveShatter/app.log`** (macOS; `~/.local/state/FotoNerveShatter/app.log` elsewhere) | The persistent log: every run, with a timestamp, level, and source on each line. Rotates at 5 MB, keeping three old files (`app.log.1` to `app.log.3`, 20 MB at most). Console.app shows it too (under Log Reports). |
-| **The console** | Plain lines (warnings and errors labelled `WARNING:` / `ERROR:`). `server.sh` (and both macOS launchers, which use it) shows them while the server starts and keeps them in `.server.log` in the project folder, overwritten each start. With `python app.py` (e.g. on Windows) they appear in that terminal. |
+| **The console** | Plain lines (warnings and errors labelled `WARNING:` / `ERROR:`). `server.sh` (and both macOS launchers, which use it) shows them while the server starts and keeps them in `.server.log` in the project folder, overwritten each start. With `python app.py` they appear in that terminal. |
 
 `.server.log` also catches what libraries print directly rather than through `logging`, e.g. LibRaw's `data corrupted at ...` lines when a thumbnail or Blur Check decodes a damaged RAW file.
 
