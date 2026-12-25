@@ -35,7 +35,7 @@ Add a port number to `start` or `restart` (e.g. `./server.sh start 8080`) to use
 
 ## Requirements
 
-- Python 3.12 to 3.14 (macOS includes Perl and curl, which ExifTool's download uses). Apple's own Python is too old. On 3.15, `onnxruntime` has no build yet, so Blur Check uses basic scoring instead of the AI model. If Apple's Command Line Tools are missing, `./server.sh start` opens their installer and waits.
+- Python 3.12+ (macOS includes Perl and curl, which ExifTool's download uses). Apple's own Python is too old. Blur Check's AI model needs Python 3.12 to 3.14: `onnxruntime` has no 3.15 build yet, so on 3.15 Blur Check uses basic scoring and the rest of the app works. If Apple's Command Line Tools are missing, `./server.sh start` opens their installer and waits.
 
 Everything else is installed automatically into `.venv/` from [`requirements.txt`](../requirements.txt), which Dependabot keeps current:
 
