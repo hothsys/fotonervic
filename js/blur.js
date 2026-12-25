@@ -392,8 +392,9 @@ async function refreshQualityModelStatus() {
         ? "AI quality model installed. Run Blur Check again to use it."
         : "AI-assisted scoring: a trained image-quality model (CLIP-IQA+) combined with the sharpness measure.";
   } else if (!st.runtime_installed) {
-    el.textContent =
-      "Basic scoring. The AI quality model needs onnxruntime (pip install onnxruntime); restart the app after installing it.";
+    el.innerHTML =
+      "Basic scoring. The AI quality model's runtime (onnxruntime) isn't installed. " +
+      '<a href="https://github.com/hothsys/fotonervic/blob/main/docs/getting-started.md#requirements" target="_blank" rel="noopener">See how to fix this</a>.';
   } else {
     const canDownload = !!st.download_url;
     const failed = dl.state === "error";

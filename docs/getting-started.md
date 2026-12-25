@@ -43,4 +43,6 @@ Everything else is installed automatically into `.venv/` from [`requirements.txt
 - **uv**: the installer `app.py` uses for the rest (installed with pip first; if it can't be, pip is used instead)
 - **rawpy** (full RAW support), **pillow-heif** (HEIC/HEIF), **onnxruntime** (Blur Check's AI quality model), **PyExifTool** (runs ExifTool for Exif Info): optional, marked `# optional` in `requirements.txt`. Each is installed on its own, so if one fails (e.g. no build for a new Python version yet) only that feature is turned off.
 
+If Blur Check says the AI runtime (`onnxruntime`) isn't installed: install Python 3.14, check that `python3 --version` shows 3.14, delete the `.venv` folder in the project (it is hidden in Finder; in Terminal run `rm -rf .venv` from the project folder), and start the app again. Restarting alone does not retry the install.
+
 No external web framework is needed; it uses Python's built-in `http.server`. To start over with a clean environment, delete `.venv/` and launch again.
