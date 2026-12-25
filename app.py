@@ -23,6 +23,7 @@ ExifTool downloads at the same time (backend/exiftool.py).
 import hashlib
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -30,6 +31,7 @@ import threading
 import time
 import webbrowser
 
+MIN_PYTHON = (3, 12)  # numpy in requirements.txt needs it
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 VENV_DIR = os.path.join(APP_DIR, ".venv")
 REQUIREMENTS = os.path.join(APP_DIR, "requirements.txt")
@@ -53,6 +55,43 @@ def _venv_python():
 
 def _in_venv():
     return os.path.realpath(sys.prefix) == os.path.realpath(VENV_DIR)
+
+
+def _require_python():
+    """Exit with what to do when this Python is too old."""
+    if sys.version_info[:2] >= MIN_PYTHON:
+        return
+    need = f"{MIN_PYTHON[0]}.{MIN_PYTHON[1]}"
+    have = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    if _in_venv():
+        fix = f"Delete the .venv folder, then start again with Python {need} or newer."
+    elif sys.platform == "darwin":
+        fix = (
+            "Install it from https://www.python.org/downloads/macos/, "
+            "open a new Terminal window and start the app again."
+        )
+    else:
+        fix = "Install a newer Python, then start the app again."
+    log.error(f"This app needs Python {need} or newer; this is Python {have}. {fix}")
+    sys.exit(1)
+
+
+def _venv_usable():
+    """True if .venv runs, is new enough, and was set up or can still be."""
+    check = f"import sys; sys.exit(sys.version_info < {MIN_PYTHON})"
+    if not os.path.exists(REQUIREMENTS_STAMP):
+        check = "import pip; " + check  # a half-built .venv has no pip
+    try:
+        return subprocess.run([_venv_python(), "-c", check], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+def _remove_venv():
+    if os.path.islink(VENV_DIR):
+        os.unlink(VENV_DIR)
+    elif os.path.isdir(VENV_DIR):
+        shutil.rmtree(VENV_DIR)
 
 
 def _parse_requirements():
@@ -159,16 +198,19 @@ def _install_requirements():
 def _bootstrap():
     """Run inside .venv (creating it first if needed), with requirements.txt installed."""
     if not _in_venv() and not os.environ.get(_BOOTSTRAP_ENV):
-        python = _venv_python()
-        if not os.path.exists(python):
+        if not _venv_usable():
+            _require_python()  # before touching .venv
+            _remove_venv()  # venv would keep an old interpreter link
             log.info("Creating the app's Python environment in .venv ...")
             t = time.time()
             import venv
 
             venv.EnvBuilder(with_pip=True).create(VENV_DIR)
             log.info(f"  .venv created ({time.time() - t:.1f} s)")
+        python = _venv_python()
         os.environ[_BOOTSTRAP_ENV] = "1"
         os.execv(python, [python, "-u", os.path.abspath(__file__), *sys.argv[1:]])
+    _require_python()
     # ExifTool needs nothing from pip, so its download (if due) runs alongside the install
     from backend.exiftool import ensure_exiftool
 
