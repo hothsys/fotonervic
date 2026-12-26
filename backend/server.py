@@ -8,6 +8,8 @@ import json
 import logging
 import os
 import re
+import select
+import socket
 import stat
 import subprocess
 import sys
@@ -27,7 +29,7 @@ from backend.exif import exif_scan_gen, exif_state
 from backend.exiftool import exiftool_status, start_exiftool_download
 from backend.export_destination import ExportDestinations
 from backend.formats import JPEG_EXTS, RAW_EXTS
-from backend.integrity import check_integrity
+from backend.integrity import CheckCancelled, check_integrity_stream
 from backend.jobs import _cancel_job, _finish_job, _start_job
 from backend.metadata_export import (
     MAX_EXPORT_BYTES,
@@ -39,13 +41,18 @@ from backend.metadata_report import ReportSelections, inspect_metadata
 from backend.preview import clear_preview_cache, get_preview
 from backend.repair import salvage_jpeg
 from backend.scan import count_media_gen, count_state, scan_directory_gen, scan_state
+from backend.selection import (
+    FileSelections,
+    FolderSelections,
+    UnsupportedSelection,
+)
 from backend.thumbnails import (
     _THUMBNAIL_CACHE_MAX,
     _generate_thumbnail,
     _thumbnail_cache,
     _thumbnail_lock,
 )
-from backend.tiff import _find_best_embedded_preview
+from backend.tiff import _find_best_embedded_preview_stream
 
 log = logging.getLogger(__name__)
 
@@ -170,6 +177,8 @@ def _reveal_in_file_manager(path, is_file):
 MAX_JSON_BODY = 1_048_576
 _EXPORT_DESTINATIONS = ExportDestinations()
 _REPORT_SELECTIONS = ReportSelections()
+_FOLDER_SELECTIONS = FolderSelections()
+_FILE_SELECTIONS = FileSelections()
 _EXPORT_LOCK = threading.Lock()
 
 # ─── HTTP server ──────────────────────────────────────────────────────────────
@@ -400,6 +409,10 @@ class ScannerHandler(SimpleHTTPRequestHandler):
                 self._handle_salvage_image()
             elif path == "/api/register-root":
                 self._handle_register_root()
+            elif path == "/api/select-folder":
+                self._handle_select_folder()
+            elif path == "/api/integrity-selection":
+                self._handle_integrity_selection()
             elif path == "/api/clear-cache":
                 self._handle_clear_cache()
             else:
@@ -581,14 +594,107 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         finally:
             _finish_job(exif_state, cancel)
 
-    def _handle_integrity(self):
-        """Integrity check for one file: GET /api/integrity?path=..."""
-        filepath = self._query_params().get("path", [""])[0].strip()
-        if filepath and not _is_under_scanned_root(filepath):
-            return self._send_json({"error": "Path is outside the scanned folders"}, 400)
-        if not filepath or not os.path.isfile(filepath):
+    def _handle_select_folder(self):
+        """POST /api/select-folder {"dir": ...}: explicit typed/browsed
+        folder selection. Selecting alone registers no scanned root and
+        authorizes no later file reads; counting consumes the selection."""
+        data = self._read_json_body()
+        if data is None:
+            return
+        try:
+            selected = _FOLDER_SELECTIONS.select(data.get("dir", ""))
+        except ValueError:
+            return self._send_json({"error": "Not an existing directory", "reason": "not_dir"}, 400)
+        if selected is None:
+            return self._send_json({"error": "Not an existing directory"}, 400)
+        token, canonical = selected
+        self._send_json({"selection": token, "dir": canonical})
+
+    def _handle_integrity_selection(self):
+        """POST /api/integrity-selection {"path": ...}: opening a saved row
+        issues a fresh selection for that one file, checked under a
+        registered root and bound to its identity. The stored pathname
+        alone is not authorization; registration enumerates nothing."""
+        data = self._read_json_body()
+        if data is None:
+            return
+        filepath = data.get("path", "")
+        if not isinstance(filepath, str) or not filepath:
             return self._send_json({"error": "File not found"}, 404)
-        self._send_json({"path": filepath, **check_integrity(filepath)})
+        try:
+            token = _FILE_SELECTIONS.issue(filepath, list(SCANNED_ROOTS))
+        except FileNotFoundError:
+            return self._send_json({"error": "File not found"}, 404)
+        except UnsupportedSelection as e:
+            return self._send_json({"error": str(e)}, 422)
+        except ValueError as e:
+            return self._send_json({"error": str(e)}, 400)
+        self._send_json({"selection": token})
+
+    def _handle_integrity(self):
+        """Integrity check for one selected file: GET /api/integrity with
+        the server-issued selection in X-Fotonervic-Selection. No caller
+        path is accepted; the reader consumes the checked handle, streaming large files."""
+        token = self.headers.get("X-Fotonervic-Selection", "").strip()
+        # The check runs in a worker thread while this thread watches
+        # for the client going away: a user cancel (aborted request)
+        # sets the cancel event, a worker-backed decode is terminated,
+        # and the claim releases the checked handle promptly instead
+        # of holding the file busy until the decode would have ended.
+        cancel = threading.Event()
+        outcome = {}
+
+        def run_check():
+            try:
+                with _FILE_SELECTIONS.claim(token) as claimed:
+                    if claimed is None:
+                        outcome["response"] = ({"error": "Open the photo again to check it"}, 400)
+                        return
+                    filepath, fd, size, ext = claimed
+                    outcome["response"] = (
+                        {"path": filepath, **check_integrity_stream(fd, size, ext, cancel)},
+                        200,
+                    )
+            except CheckCancelled:
+                outcome["cancelled"] = True
+            except BaseException as e:  # re-raised on the handler thread
+                outcome["error"] = e
+
+        worker = threading.Thread(target=run_check, daemon=True)
+        worker.start()
+        disconnected = False
+        while worker.is_alive():
+            readable, _, _ = select.select([self.connection], [], [], 0.05)
+            if readable:
+                try:
+                    peeked = self.connection.recv(1, socket.MSG_PEEK)
+                except OSError:
+                    peeked = b""
+                if not peeked:
+                    disconnected = True
+                    cancel.set()
+                    break
+                worker.join()
+                break
+        worker.join()
+        if disconnected or outcome.get("cancelled"):
+            return
+        try:
+            if "error" in outcome:
+                raise outcome["error"]
+            payload, status = outcome["response"]
+            if status == 200:
+                self._send_json(payload)
+            else:
+                return self._send_json(payload, status)
+        except (ConnectionResetError, BrokenPipeError):
+            return
+        except FileNotFoundError:
+            return self._send_json({"error": "File not found"}, 404)
+        except UnsupportedSelection as e:
+            return self._send_json({"error": str(e)}, 422)
+        except ValueError as e:
+            return self._send_json({"error": str(e)}, 400)
 
     def _handle_metadata_report(self):
         """Report-only metadata inspection for one scanned JPEG/PNG file:
@@ -611,10 +717,14 @@ class ScannerHandler(SimpleHTTPRequestHandler):
             self._send_json({"error": "File not found"}, 404)
 
     def _handle_count(self):
-        root_dir = self._query_params().get("dir", [""])[0].strip()
-        if not root_dir:
+        # Counting consumes an explicit folder selection; it neither takes
+        # a folder path nor registers one for later file reads.
+        token = self._query_params().get("token", [""])[0].strip()
+        if not token:
             return self._send_json({"error": "No directory specified"}, 400)
-        _register_root(root_dir)
+        root_dir = _FOLDER_SELECTIONS.claim(token)
+        if root_dir is None:
+            return self._send_json({"error": "Choose the folder again"}, 400)
 
         cancel = _start_job(count_state)  # cancels a count still running for an older path
         self.send_response(200)
@@ -817,30 +927,39 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         if data is None:
             return
         filepath = data.get("filepath", "")
-
-        if filepath and not _is_under_scanned_root(filepath):
-            return self._send_json({"error": "Path is outside the scanned folders"}, 400)
-        if not filepath or not os.path.exists(filepath):
+        if not isinstance(filepath, str) or not filepath:
             return self._send_json({"error": "File not found"}, 404)
 
         ext = Path(filepath).suffix.lower()
         if ext not in RAW_EXTS:
             return self._send_json({"error": "Not a RAW file"}, 400)
 
-        preview = _find_best_embedded_preview(filepath)
-        if not preview:
-            return self._send_json({"error": "No embedded preview found"}, 404)
-
-        _pw, _ph, p_off, p_len = preview
-
+        # Same checked selection as the integrity route: the preview is
+        # read from the handle checked under a registered root, and the
+        # stored pathname alone is not authorization.
         try:
-            with open(filepath, "rb") as f:
-                f.seek(p_off)
-                jpeg_bytes = f.read(p_len)
+            token = _FILE_SELECTIONS.issue(filepath, list(SCANNED_ROOTS))
+            with _FILE_SELECTIONS.claim(token) as claimed:
+                if claimed is None:
+                    return self._send_json({"error": "File not found"}, 404)
+                checked_path, fd, size, _ext = claimed
+                with os.fdopen(os.dup(fd), "rb") as f:
+                    preview = _find_best_embedded_preview_stream(f, size)
+                    if not preview:
+                        return self._send_json({"error": "No embedded preview found"}, 404)
+                    _pw, _ph, p_off, p_len = preview
+                    f.seek(p_off)
+                    jpeg_bytes = f.read(p_len)
+        except FileNotFoundError:
+            return self._send_json({"error": "File not found"}, 404)
+        except UnsupportedSelection as e:
+            return self._send_json({"error": str(e)}, 422)
+        except ValueError as e:
+            return self._send_json({"error": str(e)}, 400)
         except Exception as e:
             return self._send_json({"error": f"Read error: {e}"}, 500)
 
-        stem = Path(filepath).stem
+        stem = Path(checked_path).stem
         filename = f"{stem}_preview.jpg"
         self._send_file(jpeg_bytes, "image/jpeg", filename)
 

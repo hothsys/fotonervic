@@ -2,6 +2,7 @@
 preview extraction, shared by the RAW integrity check, thumbnails, and
 Export Preview."""
 
+import contextlib
 import io
 import os
 import struct
@@ -21,12 +22,8 @@ _TAG_MAKERNOTE = 0x927C
 _TIFF_TYPE_SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8}
 
 
-def _parse_tiff_structure(filepath: str) -> dict:
-    """Analyse the TIFF container structure of a RAW file.
-
-    Returns a dict describing what was found without reading image data.
-    """
-    result = {
+def _tiff_result():
+    return {
         "valid_header": False,
         "byte_order": None,
         "ifd_count": 0,
@@ -39,15 +36,32 @@ def _parse_tiff_structure(filepath: str) -> dict:
         "error": None,
     }
 
+
+def _parse_tiff_structure(filepath: str) -> dict:
+    """Analyse the TIFF container structure of a RAW file.
+
+    Returns a dict describing what was found without reading image data.
+    """
     try:
         file_size = os.path.getsize(filepath)
-        result["file_size"] = file_size
+        with open(filepath, "rb") as f:
+            return _parse_tiff_structure_stream(f, file_size)
+    except Exception as e:
+        result = _tiff_result()
+        result["error"] = str(e)
+        return result
 
+
+def _parse_tiff_structure_stream(f, file_size: int) -> dict:
+    """Stream form: reads only from the already-open checked file."""
+    result = _tiff_result()
+    result["file_size"] = file_size
+    try:
         if file_size < 8:
             result["error"] = "File too small for TIFF header"
             return result
-
-        with open(filepath, "rb") as f:
+        f.seek(0)
+        with contextlib.nullcontext():  # stream already open; reader seeks it
             # ── Header ──────────────────────────────────────────────
             header = f.read(8)
             if len(header) < 8:
@@ -247,15 +261,17 @@ _TAG_JPEG_IF_LENGTH = 0x0202
 def _has_usable_preview(filepath: str) -> bool:
     """True if Export Preview would produce a complete JPEG: an embedded
     preview can be located and decodes fully. False when the RAW header that
-    points to it is gone (e.g. a recovered file whose start was zeroed)."""
-    preview = _find_best_embedded_preview(filepath)
-    if not preview:
-        return False
-    _, _, offset, length = preview
+    points to it is gone (e.g. a recovered file whose start was zeroed).
+    Scan-discovered paths only; the file is opened once and both the
+    preview search and the read use that one stream."""
     try:
         from PIL import Image
 
         with open(filepath, "rb") as f:
+            preview = _find_best_embedded_preview_stream(f, os.fstat(f.fileno()).st_size)
+            if not preview:
+                return False
+            _, _, offset, length = preview
             f.seek(offset)
             data = f.read(length)
         Image.open(io.BytesIO(data)).load()
@@ -264,21 +280,22 @@ def _has_usable_preview(filepath: str) -> bool:
         return False
 
 
-def _find_best_embedded_preview(filepath: str):
+def _find_best_embedded_preview_stream(f, file_size: int):
     """Scan all TIFF IFDs and SubIFDs for the largest embedded JPEG preview.
 
     NEF stores previews in SubIFDs; ARW stores them in main IFDs (IFD2).
-    This function checks both.
+    This function checks both. Reads only from the already-open file;
+    callers with a caller-supplied path pass the checked selection
+    handle, never a pathname to reopen.
 
     Returns (width, height, jpeg_offset, jpeg_length) of the biggest
     preview found, or None if no usable preview exists.
     """
     try:
-        file_size = os.path.getsize(filepath)
         if file_size < 8:
             return None
-
-        with open(filepath, "rb") as f:
+        f.seek(0)
+        with contextlib.nullcontext():  # stream already open; reader seeks it
             header = f.read(8)
             byte_order = header[0:2]
             if byte_order == b"II":

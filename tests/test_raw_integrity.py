@@ -1,22 +1,28 @@
-"""Tests for backend/integrity/raw.py: bad TIFF/RAW headers, fotonervic #50.
+"""Tests for backend/integrity/raw.py: bad TIFF/RAW headers, fotonervic #50,
+and what the rawpy decode is handed (#131).
 
-Only the structural paths are covered here: those return before LibRaw
-runs, so the results do not depend on whether rawpy is installed. All
-fixtures are generated in code (struct-built TIFF headers); nothing from a
-real photo is checked in.
+The structural paths return before LibRaw runs, and the decode tests inject
+a fake rawpy module, so the results do not depend on whether rawpy is
+installed. All fixtures are generated in code (struct-built TIFF headers);
+nothing from a real photo is checked in.
 
 Run from the repo root: python3 -m unittest discover -s tests -v
 """
 
+import io
+import os
 import struct
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend.integrity.raw import check_raw
+from backend.integrity import raw as raw_module
+from backend.integrity.raw import _rawpy_source, check_raw, check_raw_stream
 
 
 def _entry(endian, tag, dtype, count, value):
@@ -107,6 +113,83 @@ class TestCheckRaw(unittest.TestCase):
         status, reason = check_raw(str(Path(self.tmp.name) / "nope.nef"))
         self.assertEqual(status, "error")
         self.assertIn("Unexpected error", reason)
+
+
+def _fake_rawpy(record):
+    """A rawpy stand-in recording what imread was handed and the bytes
+    readable through it, the way LibRaw would read a path or rawpy would
+    read a file object whole."""
+    module = types.ModuleType("rawpy")
+
+    class _Raw:
+        raw_image = object()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def imread(source):
+        record["source"] = source
+        if isinstance(source, str):
+            with open(source, "rb") as fh:
+                record["data"] = fh.read()
+        else:
+            record["data"] = source.read()
+        return _Raw()
+
+    module.imread = imread
+    return module
+
+
+class TestRawpySource(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    @unittest.skipUnless(
+        os.name == "posix" and os.path.isdir("/dev/fd"),
+        "descriptor-bound /dev/fd path is POSIX only",
+    )
+    def test_posix_hands_rawpy_dev_fd_of_checked_file(self):
+        """imread gets /dev/fd/<fd>, not the file object (which rawpy would
+        buffer whole), and the bytes through it are the checked file's even
+        after the original pathname is replaced with another file."""
+        checked = b"checked-raw-bytes"
+        path = Path(self.tmp.name) / "photo.cr2"
+        path.write_bytes(checked)
+        record = {}
+        with open(path, "rb") as f:
+            replacement = Path(self.tmp.name) / "replacement.cr2"
+            replacement.write_bytes(b"replacement-bytes-that-must-not-be-read")
+            os.replace(replacement, path)
+            with mock.patch.dict(sys.modules, {"rawpy": _fake_rawpy(record)}):
+                result = check_raw_stream(f, len(checked), ".cr2")
+            self.assertEqual(record["source"], f"/dev/fd/{f.fileno()}")
+        self.assertEqual(result, ("ok", None))
+        self.assertEqual(record["data"], checked)
+
+    def test_in_memory_stream_falls_back_to_file_object(self):
+        """No real descriptor: the documented buffered fallback hands rawpy
+        the stream itself, still the checked bytes and no pathname."""
+        data = b"in-memory-raw-bytes"
+        stream = io.BytesIO(data)
+        record = {}
+        with mock.patch.dict(sys.modules, {"rawpy": _fake_rawpy(record)}):
+            result = check_raw_stream(stream, len(data), ".cr2")
+        self.assertEqual(result, ("ok", None))
+        self.assertIs(record["source"], stream)
+        self.assertEqual(record["data"], data)
+
+    def test_unopenable_dev_fd_falls_back_to_file_object(self):
+        path = Path(self.tmp.name) / "photo.cr2"
+        path.write_bytes(b"checked-raw-bytes")
+        with (
+            open(path, "rb") as f,
+            mock.patch.object(raw_module.os, "open", side_effect=OSError("no /dev/fd")),
+        ):
+            self.assertIs(_rawpy_source(f), f)
 
 
 if __name__ == "__main__":

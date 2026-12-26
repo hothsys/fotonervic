@@ -1,5 +1,6 @@
 """JPEG integrity check."""
 
+import contextlib
 import os
 
 # ─── JPEG checker ─────────────────────────────────────────────────────────────
@@ -8,6 +9,18 @@ import os
 def check_jpeg(filepath: str):
     try:
         file_size = os.path.getsize(filepath)
+        with open(filepath, "rb") as f:
+            return check_jpeg_stream(f, file_size)
+    except PermissionError:
+        return "error", "Permission denied reading file"
+    except OSError as e:
+        return "error", f"OS error: {e!s}"
+
+
+def check_jpeg_stream(f, file_size: int):
+    """Stream form: reads only from the already-open checked file."""
+    try:
+        f.seek(0)
 
         if file_size == 0:
             return "empty", "File is empty (0 bytes)"
@@ -15,7 +28,7 @@ def check_jpeg(filepath: str):
         if file_size < 4:
             return "corrupt", f"File too small to be valid JPEG ({file_size} bytes)"
 
-        with open(filepath, "rb") as f:
+        with contextlib.nullcontext():  # stream already open; reader seeks it
             soi = f.read(2)
             if soi != b"\xff\xd8":
                 return "corrupt", "Missing JPEG SOI marker; not a valid JPEG file"
@@ -52,7 +65,8 @@ def check_jpeg(filepath: str):
             # Take the shared lock, so no thread can hold LOAD_TRUNCATED_IMAGES
             # True while the strict decode runs (#80). The flag itself stays off.
             with flag_lock:
-                img = Image.open(filepath)
+                f.seek(0)
+                img = Image.open(f)
                 img.load()
             return "ok", None
 

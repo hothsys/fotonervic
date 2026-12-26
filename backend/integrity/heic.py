@@ -1,5 +1,6 @@
 """HEIC / HEIF integrity check."""
 
+import contextlib
 import os
 import struct
 
@@ -28,7 +29,7 @@ def _iter_boxes(buf, start, end):
         pos += size
 
 
-def _parse_heif_structure(filepath: str):
+def _parse_heif_structure_stream(f, file_size: int):
     """Walk a HEIF/HEIC container without decoding it.
 
     Returns None if the file doesn't start with an 'ftyp' box, else a dict:
@@ -38,10 +39,10 @@ def _parse_heif_structure(filepath: str):
       has_transform  True if an 'irot'/'imir' property is present; libheif
                      applies those itself when decoding
     """
-    file_size = os.path.getsize(filepath)
     meta = None
     truncated_box = None
-    with open(filepath, "rb") as f:
+    f.seek(0)
+    with contextlib.nullcontext():  # stream already open; reader seeks it
         offset = 0
         while offset + 8 <= file_size:
             f.seek(offset)
@@ -128,13 +129,25 @@ def _parse_heif_structure(filepath: str):
 def check_heic(filepath: str):
     try:
         file_size = os.path.getsize(filepath)
+        with open(filepath, "rb") as f:
+            return check_heic_stream(f, file_size)
+    except PermissionError:
+        return "error", "Permission denied reading file"
+    except Exception as e:
+        return "error", f"Unexpected error: {e!s}"
+
+
+def check_heic_stream(f, file_size: int):
+    """Stream form: reads only from the already-open checked file."""
+    try:
+        f.seek(0)
         if file_size == 0:
             return "empty", "File is empty (0 bytes)"
 
         # Structural check first. libheif decodes a grid image even when some
         # tiles are missing (it fills them with solid color), so a successful
         # decode alone doesn't prove the file is complete.
-        heif = _parse_heif_structure(filepath)
+        heif = _parse_heif_structure_stream(f, file_size)
         if heif is None:
             return "corrupt", "No valid HEIF/HEIC container structure (missing ftyp box)"
 
@@ -166,7 +179,8 @@ def check_heic(filepath: str):
         try:
             from PIL import Image
 
-            img = Image.open(filepath)
+            f.seek(0)
+            img = Image.open(f)
             img.load()
             return "ok", None
         except Exception as e:

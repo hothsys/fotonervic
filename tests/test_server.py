@@ -206,7 +206,7 @@ class GetRouteValidationTest(ServerTestCase):
     def test_integrity_reports_a_missing_file(self):
         root = self.make_scanned_root()
         status, _, body = self.request(
-            "GET", f"/api/integrity?path={quote(str(root / 'gone.jpg'))}"
+            "POST", "/api/integrity-selection", {"path": str(root / "gone.jpg")}
         )
         self.assertEqual(status, 404)
         self.assertEqual(json.loads(body), {"error": "File not found"})
@@ -296,7 +296,10 @@ class ScanStreamTest(ServerTestCase):
         self.assertEqual(events[-1]["issues"], 0)
 
     def test_a_count_streams_to_completion(self):
-        status, _, events = self.stream_events(f"/api/count?dir={quote(str(self.root))}")
+        status, _, body = self.request("POST", "/api/select-folder", {"dir": str(self.root)})
+        self.assertEqual(status, 200)
+        token = json.loads(body)["selection"]
+        status, _, events = self.stream_events(f"/api/count?token={quote(token)}")
         self.assertEqual(status, 200)
         self.assertEqual(events[-1]["type"], "complete")
         self.assertEqual(events[-1]["photos"], 1)

@@ -1,5 +1,6 @@
 """PNG integrity check."""
 
+import contextlib
 import os
 
 # ─── PNG checker ──────────────────────────────────────────────────────────────
@@ -10,6 +11,18 @@ PNG_SIG = b"\x89PNG\r\n\x1a\n"
 def check_png(filepath: str):
     try:
         file_size = os.path.getsize(filepath)
+        with open(filepath, "rb") as f:
+            return check_png_stream(f, file_size)
+    except PermissionError:
+        return "error", "Permission denied reading file"
+    except Exception as e:
+        return "error", f"Unexpected error: {e!s}"
+
+
+def check_png_stream(f, file_size: int):
+    """Stream form: reads only from the already-open checked file."""
+    try:
+        f.seek(0)
 
         if file_size == 0:
             return "empty", "File is empty (0 bytes)"
@@ -17,7 +30,7 @@ def check_png(filepath: str):
         if file_size < 8:
             return "corrupt", f"File too small to be valid PNG ({file_size} bytes)"
 
-        with open(filepath, "rb") as f:
+        with contextlib.nullcontext():  # stream already open; reader seeks it
             sig = f.read(8)
             if sig != PNG_SIG:
                 return "corrupt", "Invalid PNG signature bytes"
@@ -41,7 +54,8 @@ def check_png(filepath: str):
         try:
             from PIL import Image
 
-            img = Image.open(filepath)
+            f.seek(0)
+            img = Image.open(f)
             img.load()
             return "ok", None
         except Exception as e:

@@ -4,22 +4,81 @@ import contextlib
 import io
 import os
 import re
+import stat
 import tempfile
 import threading
 from pathlib import Path
 
 from backend.formats import NEF_EXTS, TIFF_RAW_EXTS
-from backend.tiff import _find_best_embedded_preview, _parse_tiff_structure
+from backend.tiff import (
+    _find_best_embedded_preview_stream,
+    _parse_tiff_structure_stream,
+)
 
 # ─── RAW checker ──────────────────────────────────────────────────────────────
 
 _stderr_lock = threading.Lock()
 
 
+def _rawpy_source(f):
+    """Argument to hand rawpy.imread for the checked stream f.
+
+    rawpy reads a file object whole into memory before LibRaw sees it
+    (its file-object path does an unbounded read), so a large RAW file
+    would be buffered entire in the worker on top of the decoded sensor
+    data. On POSIX, hand LibRaw "/dev/fd/<fd>" instead: that path names
+    the already-open checked descriptor, not the file's pathname, so
+    LibRaw opens, seeks, and reads the same checked inode incrementally
+    and replacing or unlinking the pathname after the checked open
+    cannot change what is decoded. The caller keeps f open for the
+    whole decode, so the descriptor number cannot be reused underneath
+    LibRaw. Where reopening /dev/fd may share the descriptor's file
+    offset (macOS), the caller seeks f to 0 first and every later read
+    of f seeks before reading, so the shared offset is harmless.
+
+    Fallback, only when there is no usable descriptor path (no real
+    descriptor, not a regular file, non-POSIX, or /dev/fd cannot be
+    opened, which the probe open below checks): return f itself. That
+    keeps the checked-handle boundary, at the documented cost of rawpy
+    buffering the whole file in memory. macOS is the supported platform
+    and takes the /dev/fd path; the fallback is for in-memory streams
+    and other platforms.
+    """
+    if os.name != "posix":
+        return f
+    try:
+        fd = f.fileno()
+    except (AttributeError, OSError, ValueError):
+        return f
+    if not isinstance(fd, int) or fd < 0:
+        return f
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return f
+        probe = os.open(f"/dev/fd/{fd}", os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return f
+    os.close(probe)
+    return f"/dev/fd/{fd}"
+
+
 def check_raw(filepath: str):
     try:
         file_size = os.path.getsize(filepath)
         ext = Path(filepath).suffix.lower()
+        with open(filepath, "rb") as f:
+            return check_raw_stream(f, file_size, ext)
+    except PermissionError:
+        return "error", "Permission denied reading file"
+    except Exception as e:
+        return "error", f"Unexpected error: {e!s}"
+
+
+def check_raw_stream(f, file_size: int, ext: str):
+    """Stream form: reads only from the already-open checked file. The
+    worker receives a duplicated handle, never a path to reopen."""
+    try:
+        f.seek(0)
 
         if file_size == 0:
             return "empty", "File is empty (0 bytes)"
@@ -27,7 +86,7 @@ def check_raw(filepath: str):
         # ── Structural analysis for TIFF-based RAW (NEF / ARW) ──────
         tiff = None
         if ext in TIFF_RAW_EXTS:
-            tiff = _parse_tiff_structure(filepath)
+            tiff = _parse_tiff_structure_stream(f, file_size)
             fmt_name = "NEF" if ext in NEF_EXTS else "ARW"
 
             if not tiff["valid_header"]:
@@ -67,7 +126,11 @@ def check_raw(filepath: str):
                 os.dup2(tmp_fd, 2)
                 os.close(tmp_fd)
                 try:
-                    with rawpy.imread(filepath) as raw:
+                    f.seek(0)
+                    # Descriptor-bound path on POSIX, not the file object:
+                    # see _rawpy_source. f stays open until the decode
+                    # finishes, so /dev/fd/<fd> keeps naming this inode.
+                    with rawpy.imread(_rawpy_source(f)) as raw:
                         # Decompress (unpack) the sensor data: that's where
                         # LibRaw finds damage. Demosaicing (postprocess) works
                         # on already-decoded data, catches nothing more, and
@@ -100,7 +163,8 @@ def check_raw(filepath: str):
             try:
                 from PIL import Image
 
-                img = Image.open(filepath)
+                f.seek(0)
+                img = Image.open(f)
                 img.load()
                 return "ok", None
             except Exception as e:
@@ -141,15 +205,14 @@ def check_raw(filepath: str):
                     return f" (~{corrupt_pct}% of file corrupted)"
                 return ""
 
-            preview = _find_best_embedded_preview(filepath)
+            preview = _find_best_embedded_preview_stream(f, file_size)
             if preview:
                 pw, ph, p_off, p_len = preview
                 try:
                     from PIL import Image as _PImg
 
-                    with open(filepath, "rb") as _pf:
-                        _pf.seek(p_off)
-                        _pdata = _pf.read(p_len)
+                    f.seek(p_off)
+                    _pdata = f.read(p_len)
                     _pimg = _PImg.open(io.BytesIO(_pdata))
                     _pimg.load()
                     is_full_res = pw >= 2000 and ph >= 1500
@@ -179,7 +242,8 @@ def check_raw(filepath: str):
             try:
                 from PIL import Image
 
-                img = Image.open(filepath)
+                f.seek(0)
+                img = Image.open(f)
                 img.load()
                 w, h = img.size
                 if w >= 2000 and h >= 1500 and is_minor:

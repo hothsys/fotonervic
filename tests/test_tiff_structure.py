@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PIL import Image
 
 from backend.tiff import (
-    _find_best_embedded_preview,
+    _find_best_embedded_preview_stream,
     _has_usable_preview,
     _parse_tiff_structure,
 )
@@ -210,6 +210,10 @@ class TestEmbeddedPreview(unittest.TestCase):
         path.write_bytes(data)
         return str(path)
 
+    def _preview(self, path):
+        with open(path, "rb") as f:
+            return _find_best_embedded_preview_stream(f, Path(path).stat().st_size)
+
     def _tiff_with_preview(self, width, height):
         """TIFF whose IFD0 points at a Pillow-generated JPEG preview."""
         jpeg = _jpeg_bytes(Path(self.tmp.name) / "preview.jpg", (width, height))
@@ -221,7 +225,7 @@ class TestEmbeddedPreview(unittest.TestCase):
     def test_finds_embedded_preview(self):
         data, jpeg = self._tiff_with_preview(64, 48)
         path = self._write("prev.tif", data)
-        found = _find_best_embedded_preview(path)
+        found = self._preview(path)
         self.assertIsNotNone(found)
         width, height, offset, length = found
         self.assertEqual((width, height), (64, 48))
@@ -235,12 +239,12 @@ class TestEmbeddedPreview(unittest.TestCase):
 
     def test_no_preview_tags_means_none(self):
         path = self._write("noprev.tif", _tiff(body=_ifd("<", [])))
-        self.assertIsNone(_find_best_embedded_preview(path))
+        self.assertIsNone(self._preview(path))
         self.assertFalse(_has_usable_preview(path))
 
     def test_bad_header_means_none(self):
         path = self._write("bad.tif", b"not a tiff at all, just text")
-        self.assertIsNone(_find_best_embedded_preview(path))
+        self.assertIsNone(self._preview(path))
 
     def test_garbage_preview_bytes_are_found_but_not_usable(self):
         garbage = bytes(range(256)) * 4
@@ -248,7 +252,7 @@ class TestEmbeddedPreview(unittest.TestCase):
         jpeg_off = 8 + ifd_len
         ifd = _ifd("<", _preview_entries("<", 64, 48, jpeg_off, len(garbage)))
         path = self._write("garbage.tif", _tiff(body=ifd) + garbage)
-        self.assertIsNotNone(_find_best_embedded_preview(path))
+        self.assertIsNotNone(self._preview(path))
         self.assertFalse(_has_usable_preview(path))
 
     def test_largest_preview_wins(self):
@@ -265,7 +269,7 @@ class TestEmbeddedPreview(unittest.TestCase):
         ifd1 = _ifd("<", _preview_entries("<", 128, 96, big_off, len(big)))
         data = _tiff(body=ifd0) + small + ifd1 + big
         path = self._write("two.tif", data)
-        found = _find_best_embedded_preview(path)
+        found = self._preview(path)
         self.assertIsNotNone(found)
         self.assertEqual(found[0:2], (128, 96))
         self.assertTrue(_has_usable_preview(path))

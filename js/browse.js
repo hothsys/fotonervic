@@ -45,6 +45,7 @@ function selectBrowseDir() {
 // the previous one.
 let dirCountSource = null;
 let dirCountTimer = null;
+let dirCountRequestId = 0;
 
 function scheduleDirCount(immediate) {
   clearTimeout(dirCountTimer);
@@ -52,6 +53,7 @@ function scheduleDirCount(immediate) {
 }
 
 function stopDirCount() {
+  dirCountRequestId++;
   clearTimeout(dirCountTimer);
   if (dirCountSource) {
     dirCountSource.close();
@@ -59,7 +61,7 @@ function stopDirCount() {
   }
 }
 
-function startDirCount() {
+async function startDirCount() {
   stopDirCount();
   const el = document.getElementById("dir-count");
   const dir = document.getElementById("dir-input").value.trim();
@@ -76,8 +78,32 @@ function startDirCount() {
     el.style.display = "block";
   };
   show("Counting\u2026", "counting");
+  const requestId = ++dirCountRequestId;
 
-  const src = new EventSource(`/api/count?dir=${encodeURIComponent(dir)}`);
+  // Folder selection is separate from counting: select the typed folder
+  // first, then count by its server-issued selection. Selecting grants
+  // no later file reads.
+  let request;
+  try {
+    request = await fetch("/api/select-folder", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dir }),
+    });
+  } catch (e) {
+    return;
+  }
+  if (requestId !== dirCountRequestId) return;
+  if (!request.ok) {
+    const body = await request.json().catch(() => ({}));
+    show(
+      body.reason === "not_dir" ? "That path is a file, not a folder" : "Folder not found",
+      "problem",
+    );
+    return;
+  }
+  const { selection } = await request.json();
+  const src = new EventSource(`/api/count?token=${encodeURIComponent(selection)}`);
   dirCountSource = src;
   src.onmessage = (e) => {
     if (src !== dirCountSource) return; // a newer count has started
