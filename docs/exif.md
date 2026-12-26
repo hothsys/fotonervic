@@ -66,6 +66,10 @@ Each file also gets the same integrity check as Scan Directory: damaged files ge
 
 **ExifTool:** metadata is read by [ExifTool](https://exiftool.org), which knows practically every camera's files, including lens names hidden in maker notes, and is updated for new cameras every few weeks. The app keeps its own copy (about 8 MB, checksum-verified, in `~/Library/Caches/FotoNerveShatter/exiftool`, outside the project): it's downloaded at launch whenever it's missing or older than `EXIFTOOL_MIN_VERSION` in `app.conf`, and the panel above the results offers an **Update** when exiftool.org has a newer release. No Homebrew or PATH setup is needed; an `exiftool` you installed yourself is used only until the app's copy is in place. With ExifTool, videos also show their camera, capture time, and GPS. Until it's available, a basic built-in reader shows the common fields for JPEG, HEIC, and some RAW files.
 
+## Inspect a photo's metadata
+
+Choose **Metadata report** on a JPEG, PNG, or HEIC/HEIF card. The report reads the scanned photo without writing anything. For HEIC/HEIF, the optional `pillow-heif` reader inspects the primary image's EXIF and XMP and lists the supported metadata a future scrub would target. It does not inventory every item in the container, and HEIC/HEIF export is not available.
+
 ## Export a metadata-free photo copy
 
 Open **Export a metadata-free photo copy**, choose a healthy JPEG or PNG up to 64 MiB and 30 megapixels, then choose an existing output folder. The app generates a fresh filename and shows it after export. The app processes a read-only snapshot of the browser-selected photo on your computer, with no network service. It never writes back to the source or replaces an existing file, including a symlink or hard link. Folders that do not support creating a new file atomically are refused.
