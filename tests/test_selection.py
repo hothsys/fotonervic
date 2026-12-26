@@ -145,7 +145,10 @@ class SelectionTest(unittest.TestCase):
         status, body = self.request("POST", "/api/integrity-selection", {"path": str(self.photo)})
         self.assertEqual(status, 200)
         token = json.loads(body)["selection"]
-        Image.new("RGB", (41, 41), color="green").save(self.photo, "JPEG")
+        size = self.photo.stat().st_size
+        Image.new("RGB", (80, 80), color="green").save(self.photo, "JPEG")
+        # A same-size rewrite within one timestamp tick keeps the same file identity.
+        self.assertNotEqual(self.photo.stat().st_size, size)
         status, _ = self.request("GET", "/api/integrity", headers={"X-Fotonervic-Selection": token})
         self.assertEqual(status, 400)
 
