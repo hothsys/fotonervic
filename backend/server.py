@@ -845,7 +845,7 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         if origin != f"http://{host}":
             return self._send_json({"error": "Export requires the local app page."}, 403)
         if self.headers.get_content_type() != "application/octet-stream":
-            return self._send_json({"error": "Choose one JPEG or PNG photo."}, 415)
+            return self._send_json({"error": "Choose one JPEG, PNG, or HEIC photo."}, 415)
         if urlparse(self.path).query:
             return self._send_json({"error": "The app chooses a fresh filename for the copy."}, 400)
         fields = self.headers.get_all("Content-Length") or []

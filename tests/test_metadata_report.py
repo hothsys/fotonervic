@@ -139,12 +139,12 @@ class MetadataReportTest(unittest.TestCase):
                 self.assertTrue(report["metadata_available"])
                 self.assertTrue(report["read_only"])
                 self.assertTrue(report["has_gps"])
-                self.assertFalse(report["export_supported"])
-                self.assertFalse(report["export_ready"])
+                self.assertTrue(report["export_supported"])
+                self.assertTrue(report["export_ready"])
                 fields = {row["field"]: row for row in report["fields"]}
                 self.assertEqual(fields["Location (GPS)"]["value"], "12.34, 45.5")
                 self.assertEqual(fields["Location (GPS)"]["scrub"], "remove")
-                self.assertEqual(fields["Orientation"]["scrub"], "undecided")
+                self.assertEqual(fields["Orientation"]["scrub"], "keep")
                 self.assertEqual(fields["Dimensions"]["value"], "32 x 24")
                 self.assertEqual(
                     {item.split()[0] for item in report["would_remove"]}, {"EXIF", "XMP"}
@@ -348,7 +348,7 @@ class MetadataReportRouteTest(unittest.TestCase):
             self.assertEqual(status, 200)
             report = json.loads(body)
             self.assertTrue(report["has_gps"])
-            self.assertFalse(report["export_supported"])
+            self.assertTrue(report["export_supported"])
             self.assertEqual(photo.read_bytes(), before)
             self.assertEqual(list(Path(tmp).iterdir()), [photo])
 

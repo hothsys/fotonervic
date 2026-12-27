@@ -368,7 +368,8 @@ def _snapshot_integrity(data: bytes, is_jpeg: bool) -> dict:
 
 
 _HEIF_LIMITS = [
-    "HEIC/HEIF clean-copy export is not available. This is a read-only inventory of the primary image.",
+    "A HEIC/HEIF export blanks EXIF and XMP without re-encoding, keeps the orientation value, "
+    "and refuses layouts it does not know.",
     "Reports list EXIF and XMP from the primary image. XMP values and metadata in secondary images, "
     "auxiliary data, and other container items are not inventoried.",
     "The integrity result checks container bounds and decodes the primary image, not every image.",
@@ -512,7 +513,7 @@ def inspect_metadata(filepath: str, allowed_roots, expected_identity=None) -> di
                 "value": orientation,
                 "category": "display",
                 "removable": False,
-                "scrub": "undecided",
+                "scrub": "keep" if is_heif else "undecided",
             }
         )
     if fields.get("width") and fields.get("height"):
@@ -535,8 +536,8 @@ def inspect_metadata(filepath: str, allowed_roots, expected_identity=None) -> di
         "read_only": True,
         "integrity": status,
         "integrity_reason": reason,
-        "export_supported": not is_heif,
-        "export_ready": not is_heif and status == "ok",
+        "export_supported": True,
+        "export_ready": status == "ok",
         "metadata_available": metadata_available,
         "metadata_source": "built-in" if fields.get("has_exif") else None,
         "has_exif": bool(fields.get("has_exif")),
@@ -550,7 +551,7 @@ def inspect_metadata(filepath: str, allowed_roots, expected_identity=None) -> di
             "Image data" if is_heif else "Image data, unchanged",
             "Display data such as the ICC profile, so the copy still displays as the original does",
         ],
-        "limits": LIMITS + _HEIF_LIMITS if is_heif else LIMITS,
+        "limits": LIMITS[:-1] + _HEIF_LIMITS if is_heif else LIMITS,
     }
 
 
