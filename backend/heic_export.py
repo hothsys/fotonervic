@@ -9,7 +9,7 @@ Anything this module does not understand is refused.
 import io
 import re
 import struct
-import xml.etree.ElementTree as ET
+from xml.parsers import expat
 
 from PIL import Image
 
@@ -234,19 +234,37 @@ def _blank_exif(orientation, size):
 
 
 def _is_technical_xmp(payload):
-    if b"<!DOCTYPE" in payload or b"<!--" in payload:
-        return False
+    """True when every name is in a gain map namespace and only Apple elements
+    carry text. A document type, and so any entity, is rejected by the parser
+    in whatever encoding it arrives."""
+    parser = expat.ParserCreate(namespace_separator=" ")
+    open_elements = []
+
+    def refuse(*_):
+        raise ValueError("not technical XMP")
+
+    def check(name):
+        if name.rpartition(" ")[0] not in _TECHNICAL_XMP:
+            refuse()
+
+    def start(name, attributes):
+        for each in (name, *attributes):
+            check(each)
+        open_elements.append(name)
+
+    def text(value):
+        if value.strip() and not open_elements[-1].startswith("http://ns.apple.com/"):
+            refuse()
+
+    parser.StartDoctypeDeclHandler = refuse
+    parser.CommentHandler = refuse
+    parser.StartElementHandler = start
+    parser.EndElementHandler = lambda _: open_elements.pop()
+    parser.CharacterDataHandler = text
     try:
-        root = ET.fromstring(payload.rstrip(b"\0"))
-    except (ET.ParseError, ValueError):
+        parser.Parse(payload.rstrip(b"\0"), True)
+    except (expat.ExpatError, ValueError, LookupError):
         return False
-    for element in root.iter():
-        for name in (element.tag, *element.attrib):
-            if not name.startswith("{") or name[1:].partition("}")[0] not in _TECHNICAL_XMP:
-                return False
-        text = (element.text or "").strip()
-        if text and not element.tag.startswith("{http://ns.apple.com/"):
-            return False
     return True
 
 

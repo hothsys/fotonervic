@@ -107,6 +107,9 @@ class HeicExportTest(unittest.TestCase):
         self.assertTrue(_is_technical_xmp(head + gain_map + tail))
         self.assertFalse(_is_technical_xmp(XMP))
         self.assertFalse(_is_technical_xmp(head + b"<!-- note -->" + gain_map + tail))
+        bomb = '<!DOCTYPE x [<!ENTITY a "aaaa">]><x:xmpmeta xmlns:x="adobe:ns:meta/"/>'
+        for encoding in ("utf-8", "utf-16"):
+            self.assertFalse(_is_technical_xmp(bomb.encode(encoding)))
 
     def test_damaged_and_unknown_layouts_are_refused(self):
         data = sample()
