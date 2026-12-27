@@ -1,4 +1,4 @@
-// Metadata report (#111): report-only inspection of one JPEG/PNG photo.
+// Metadata report (#111): report-only inspection of one JPEG, PNG, or HEIC/HEIF photo.
 // Shows the metadata it carries, its integrity result, and what a later
 // scrub export would remove. This slice writes nothing and makes no copy.
 
@@ -34,6 +34,8 @@ async function showMetadataReport(token) {
     )
     .join("");
   const list = (items) => items.map((i) => `<li>${escHtml(i)}</li>`).join("");
+  const incomplete = report.metadata_available === false;
+  const exportUnavailable = report.export_supported === false;
   panel.innerHTML = `
     <div class="metadata-report-head">
       <h3>Metadata report: ${escHtml(report.filename)}</h3>
@@ -42,15 +44,16 @@ async function showMetadataReport(token) {
     <p class="metadata-report-note">
       ${escHtml(report.format)}, ${formatSize(report.file_size)}.
       Integrity: <strong>${escHtml(report.integrity)}</strong>${report.integrity_reason ? ` (${escHtml(report.integrity_reason)})` : ""}.
-      ${report.export_ready ? "This file passed its integrity check." : "This file did not pass its integrity check, so a scrub export must not produce output for it."}
+      ${exportUnavailable ? "HEIC/HEIF clean-copy export is not available." : report.export_ready ? "This file passed its integrity check." : "This file did not pass its integrity check, so a scrub export must not produce output for it."}
       ${report.has_embedded_thumbnail ? "It carries an embedded EXIF thumbnail." : ""}
       Report only: nothing was written and no copy was made.
     </p>
-    ${rows ? `<table class="metadata-report-table"><thead><tr><th>Field</th><th>Value</th><th>Category</th><th>Scrub</th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="metadata-report-note">No camera or location metadata found.</p>'}
+    ${incomplete ? '<p class="metadata-report-note">Some or all photo metadata could not be read.</p>' : ""}
+    ${rows ? `<table class="metadata-report-table"><thead><tr><th>Field</th><th>Value</th><th>Category</th><th>Scrub</th></tr></thead><tbody>${rows}</tbody></table>` : incomplete ? "" : '<p class="metadata-report-note">No supported camera or location fields found.</p>'}
     ${containers ? `<table class="metadata-report-table"><thead><tr><th>Segment</th><th>Contents</th><th>Size</th><th>Scrub</th></tr></thead><tbody>${containers}</tbody></table>` : ""}
-    <p class="metadata-report-note">A scrub export would remove by default:</p>
-    <ul class="metadata-report-list">${report.would_remove.length ? list(report.would_remove) : "<li>Nothing: no supported embedded personal metadata found.</li>"}</ul>
-    <p class="metadata-report-note">It would keep:</p>
+    <p class="metadata-report-note">${exportUnavailable ? "A future HEIC/HEIF scrub would target:" : "A scrub export would remove by default:"}</p>
+    <ul class="metadata-report-list">${report.would_remove.length ? list(report.would_remove) : incomplete ? "<li>Unknown: the metadata could not be fully read.</li>" : "<li>No supported embedded personal metadata found.</li>"}</ul>
+    <p class="metadata-report-note">${exportUnavailable ? "A future export should preserve:" : "It would keep:"}</p>
     <ul class="metadata-report-list">${list(report.would_keep)}</ul>
     <p class="metadata-report-note">Limits:</p>
     <ul class="metadata-report-list">${list(report.limits)}</ul>

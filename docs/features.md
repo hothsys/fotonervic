@@ -6,7 +6,7 @@
 - **Salvage Image**: recovers JPEGs with destroyed headers (missing SOI) using donor-table grafting and MCU-level remapping
 - **Export Preview**: extracts embedded JPEG previews from RAW files that can't be fully decoded
 - **EXIF Info**: scans every image and video for metadata (camera, date, settings, GPS coordinates, dimensions) and displays it as a lazy-loaded thumbnail card grid grouped by folder
-- **Metadata report**: on a JPEG or PNG card in Exif Info, a read-only report of the metadata the photo carries (location, device, date, camera settings), its integrity result, and what a metadata scrub would remove by default. Report only: it writes nothing and makes no copy, and it states what a scrub does not cover
+- **Metadata report**: on a JPEG, PNG, or HEIC/HEIF card in Exif Info, a read-only report of the metadata the photo carries (location, device, date, camera settings), its integrity result, and what a metadata scrub would remove by default. Report only: it writes nothing and makes no copy, and it states what a scrub does not cover. HEIC/HEIF requires `pillow-heif` and covers the primary image only
 - **Blur Check**: scores every photo for blur (0 = sharp, 100 = very blurry) without mistaking bokeh for blur, using a sharpness measure plus an optional AI quality model, with a threshold slider to decide what counts as blurry
 - **Volume mount detection**: detects when a drive is mounted/unmounted in real time and shows a status indicator
 - **Previous scans**: last 10 scans persisted to IndexedDB; restore any previous scan from a dropdown without rescanning

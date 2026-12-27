@@ -10,6 +10,7 @@ Run from the repo root: python3 -m unittest discover -s tests -v
 
 import hashlib
 import http.client
+import importlib.util
 import json
 import sys
 import tempfile
@@ -52,6 +53,21 @@ def inspect_metadata(path, allowed_roots=None):
     if allowed_roots is None:
         allowed_roots = [str(Path(path).parent)]
     return _inspect_metadata(path, allowed_roots)
+
+
+def _heic(path):
+    from pillow_heif import from_pillow
+
+    image = Image.new("RGB", (32, 24), "red")
+    image.info["exif"] = _fake_exif().tobytes()
+    image.info["xmp"] = b'<x:xmpmeta xmlns:x="adobe:ns:meta/">Test fixture</x:xmpmeta>'
+    from_pillow(image).save(path)
+    return path
+
+
+requires_heif = unittest.skipUnless(
+    importlib.util.find_spec("pillow_heif"), "pillow-heif not installed"
+)
 
 
 class MetadataReportTest(unittest.TestCase):
@@ -109,6 +125,56 @@ class MetadataReportTest(unittest.TestCase):
         self.assertEqual(by_name["tEXt"][0]["detail"], "Author: Fake Person")
         self.assertFalse(by_name["IHDR"][0]["removable"])
         self.assertNotIn("IDAT", by_name)  # image data is not metadata
+
+    @requires_heif
+    def test_heic_and_heif_report_location_and_scrub_targets_without_writing(self):
+        for ext in ("heic", "heif"):
+            with self.subTest(ext=ext):
+                photo = _heic(self.dir / f"photo.{ext}")
+                before = photo.read_bytes()
+                listing = sorted(self.dir.iterdir())
+                report = inspect_metadata(str(photo))
+                self.assertEqual(report["format"], "HEIC/HEIF")
+                self.assertEqual(report["integrity"], "ok")
+                self.assertTrue(report["metadata_available"])
+                self.assertTrue(report["read_only"])
+                self.assertTrue(report["has_gps"])
+                self.assertFalse(report["export_supported"])
+                self.assertFalse(report["export_ready"])
+                fields = {row["field"]: row for row in report["fields"]}
+                self.assertEqual(fields["Location (GPS)"]["value"], "12.34, 45.5")
+                self.assertEqual(fields["Location (GPS)"]["scrub"], "remove")
+                self.assertEqual(fields["Orientation"]["scrub"], "undecided")
+                self.assertEqual(fields["Dimensions"]["value"], "32 x 24")
+                self.assertEqual(
+                    {item.split()[0] for item in report["would_remove"]}, {"EXIF", "XMP"}
+                )
+                self.assertEqual(photo.read_bytes(), before)
+                self.assertEqual(sorted(self.dir.iterdir()), listing)
+
+    @requires_heif
+    def test_truncated_heic_and_unavailable_reader_do_not_claim_empty_metadata(self):
+        photo = _heic(self.dir / "photo.heic")
+        data = photo.read_bytes()
+        cut = self.dir / "cut.heic"
+        cut.write_bytes(data[:-12])
+        report = inspect_metadata(str(cut))
+        self.assertEqual(report["integrity"], "partial")
+        self.assertFalse(report["metadata_available"])
+        self.assertFalse(report["export_ready"])
+        with mock.patch.object(metadata_report, "_open_heif_snapshot", side_effect=ImportError):
+            report = inspect_metadata(str(photo))
+        self.assertEqual(report["integrity"], "unsupported")
+        self.assertIn("requires pillow-heif", report["integrity_reason"])
+        self.assertFalse(report["metadata_available"])
+        self.assertFalse(report["export_ready"])
+
+    def test_file_renamed_to_heic_does_not_claim_heic_integrity(self):
+        photo = self._jpeg("wrong.heic")
+        report = inspect_metadata(str(photo))
+        self.assertEqual(report["integrity"], "corrupt")
+        self.assertFalse(report["metadata_available"])
+        self.assertFalse(report["export_ready"])
 
     def test_clean_photo_reports_nothing_to_remove(self):
         path = self.dir / "clean.jpg"
@@ -251,6 +317,40 @@ class MetadataReportRouteTest(unittest.TestCase):
             )
             self.assertEqual(status, 400)
             self.assertIn("changed since the scan", json.loads(body)["error"])
+
+    @requires_heif
+    def test_existing_scan_and_report_route_work_for_heic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            photo = _heic(Path(tmp) / "synthetic.heic")
+            before = photo.read_bytes()
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            try:
+                conn.request("GET", f"/api/exif-scan?dir={quote(tmp)}")
+                stream = conn.getresponse()
+                self.assertEqual(stream.status, 200)
+                for line in iter(stream.readline, b""):
+                    if not line.startswith(b"data: "):
+                        continue
+                    event = json.loads(line[6:])
+                    if event.get("type") == "exif_result":
+                        result = event
+                        break
+                    if event.get("type") in ("complete", "cancelled", "error"):
+                        self.fail("Scan ended without producing a HEIC result")
+                else:
+                    self.fail("No HEIC scan result")
+            finally:
+                conn.close()
+            token = result["metadata_report_token"]
+            status, body = self.request(
+                "GET", "/api/metadata-report", extra_headers={"X-Fotonervic-Report": token}
+            )
+            self.assertEqual(status, 200)
+            report = json.loads(body)
+            self.assertTrue(report["has_gps"])
+            self.assertFalse(report["export_supported"])
+            self.assertEqual(photo.read_bytes(), before)
+            self.assertEqual(list(Path(tmp).iterdir()), [photo])
 
     def test_request_log_redacts_query_token(self):
         fake = types.SimpleNamespace(address_string=lambda: "127.0.0.1")

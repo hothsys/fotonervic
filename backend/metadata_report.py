@@ -1,6 +1,6 @@
 """Report-only metadata inspection for the metadata scrubber (#111).
 
-First slice only: open a JPEG or PNG read-only, show the metadata it carries
+Open a JPEG, PNG, or HEIC/HEIF photo read-only, show the metadata it carries
 and its integrity result, and state what a later scrub export would remove.
 Nothing here writes: there is no output path, no export, and no in-place
 option. The source is only ever opened "rb".
@@ -21,14 +21,18 @@ import time
 from collections import deque
 from pathlib import Path
 
-from backend.exif import _extract_pillow_exif
+from backend.exif import _exif_dirs, _exif_fields, _extract_pillow_exif
 from backend.export_destination import _open_absolute_folder
-from backend.formats import JPEG_EXTS, PNG_EXTS
+from backend.formats import HEIC_EXTS, JPEG_EXTS, PNG_EXTS
+from backend.integrity.heic import _heif_structure_issue, _parse_heif_structure_stream
 from backend.pilflag import flag_lock
 
 # The whole report comes from one in-memory snapshot, so its size is capped.
 # A larger file fails closed instead of being reopened by path-based readers.
 MAX_REPORT_BYTES = 256 * 1024 * 1024
+MAX_HEIF_REPORT_PIXELS = 64_000_000
+_REPORT_EXTS = JPEG_EXTS | PNG_EXTS | HEIC_EXTS
+_SUPPORTED_FORMATS = "JPEG, PNG, and HEIC/HEIF"
 
 # What the report does not cover. Stated in every report so the result is
 # never read as a claim that a scrubbed copy would be anonymous.
@@ -175,7 +179,7 @@ def _png_chunks(data: bytes) -> list:
 
 
 def _read_checked_snapshot(filepath: str, allowed_roots) -> tuple[str, bytes, tuple]:
-    """Single checked read of a regular JPEG/PNG under a scanned root.
+    """Single checked read of a supported photo under a scanned root.
 
     The requested name is resolved only to choose the scanned root and the
     relative components. The file itself is then reached by opening each
@@ -186,8 +190,8 @@ def _read_checked_snapshot(filepath: str, allowed_roots) -> tuple[str, bytes, tu
     nothing downstream reopens the name.
     """
     ext = Path(filepath).suffix.lower()
-    if ext not in JPEG_EXTS and ext not in PNG_EXTS:
-        raise ValueError("Metadata report supports JPEG and PNG only")
+    if ext not in _REPORT_EXTS:
+        raise ValueError(f"Metadata report supports {_SUPPORTED_FORMATS} only")
     if not os.path.isabs(filepath):
         raise ValueError("Path is outside the scanned folders")
     # Resolve only the parent: resolving the final component would hide a
@@ -195,7 +199,7 @@ def _read_checked_snapshot(filepath: str, allowed_roots) -> tuple[str, bytes, tu
     parent = Path(os.path.realpath(os.path.dirname(filepath)))
     name = os.path.basename(filepath)
     if name in ("", ".", ".."):
-        raise ValueError("Metadata report supports JPEG and PNG only")
+        raise ValueError(f"Metadata report supports {_SUPPORTED_FORMATS} only")
     roots = sorted(
         {Path(os.path.realpath(root)) for root in allowed_roots},
         key=lambda root: len(root.parts),
@@ -221,11 +225,13 @@ def _read_checked_snapshot(filepath: str, allowed_roots) -> tuple[str, bytes, tu
         except FileNotFoundError:
             raise
         except OSError as exc:
-            raise ValueError("Metadata report supports regular JPEG and PNG files only") from exc
+            raise ValueError(
+                f"Metadata report supports regular {_SUPPORTED_FORMATS} files only"
+            ) from exc
     try:
         before = os.fstat(fd)
         if not stat.S_ISREG(before.st_mode):
-            raise ValueError("Metadata report supports regular JPEG and PNG files only")
+            raise ValueError(f"Metadata report supports regular {_SUPPORTED_FORMATS} files only")
         if before.st_size > MAX_REPORT_BYTES:
             raise ValueError("Photo is too large for a metadata report")
         chunks = []
@@ -361,8 +367,96 @@ def _snapshot_integrity(data: bytes, is_jpeg: bool) -> dict:
         return {"integrity": "corrupt", "integrity_reason": f"Decode error: {err}"}
 
 
+_HEIF_LIMITS = [
+    "HEIC/HEIF clean-copy export is not available. This is a read-only inventory of the primary image.",
+    "Reports list EXIF and XMP from the primary image. XMP values and metadata in secondary images, "
+    "auxiliary data, and other container items are not inventoried.",
+    "The integrity result checks container bounds and decodes the primary image, not every image.",
+]
+
+
+def _open_heif_snapshot(data):
+    from pillow_heif import open_heif
+
+    return open_heif(io.BytesIO(data))
+
+
+def _heif_snapshot(data):
+    """Inspect and check the primary HEIF image without reopening a path."""
+    from PIL import Image
+
+    fields = {"has_exif": False, "width": None, "height": None}
+    orientation = None
+    thumbnail = False
+    containers = []
+
+    def unavailable(status, reason):
+        return fields, orientation, thumbnail, containers, status, reason, False
+
+    if not data:
+        return unavailable("empty", "File is empty (0 bytes)")
+    try:
+        structure = _parse_heif_structure_stream(io.BytesIO(data), len(data))
+    except Exception:
+        return unavailable("corrupt", "The HEIC/HEIF container could not be read.")
+    if structure is None:
+        return unavailable("corrupt", "No valid HEIF/HEIC container structure (missing ftyp box)")
+    if issue := _heif_structure_issue(structure, len(data)):
+        return unavailable(*issue)
+    try:
+        photo = _open_heif_snapshot(data)
+    except ImportError:
+        return unavailable("unsupported", "HEIC/HEIF metadata reading requires pillow-heif.")
+    except Exception:
+        return unavailable("corrupt", "The HEIC/HEIF container could not be read.")
+    if photo.mimetype not in {
+        "image/heic",
+        "image/heif",
+        "image/heic-sequence",
+        "image/heif-sequence",
+    }:
+        return unavailable("corrupt", "Image format does not match its HEIC/HEIF file extension.")
+
+    info = photo.info
+    width, height = photo.size
+    exif_bytes, xmp = info.get("exif"), info.get("xmp")
+    for name, label, payload, removable in (
+        ("EXIF", "EXIF (may include an embedded thumbnail)", exif_bytes, True),
+        ("XMP", "XMP", xmp, True),
+        ("ICC", "ICC profile", info.get("icc_profile"), False),
+    ):
+        if payload:
+            containers.append(
+                {"name": name, "kind": label, "bytes": len(payload), "removable": removable}
+            )
+    metadata_available = True
+    if exif_bytes:
+        fields["has_exif"] = True
+        try:
+            exif = Image.Exif()
+            exif.load(exif_bytes)
+            fields.update(_exif_fields(*_exif_dirs(exif)))
+            orientation = exif.get(0x0112)
+            if not structure["has_transform"] and orientation in (5, 6, 7, 8):
+                width, height = height, width
+            ifd1 = exif.get_ifd(1)
+            thumbnail = bool(ifd1.get(513) and ifd1.get(514))
+        except Exception:
+            metadata_available = False
+    fields["width"], fields["height"] = width, height
+    status, reason = "ok", None
+    if width * height > MAX_HEIF_REPORT_PIXELS:
+        status, reason = "unsupported", "The primary HEIC/HEIF image is too large to decode."
+    else:
+        try:
+            _ = photo.data  # Decode the primary image with libheif, from the checked bytes.
+        except Exception:
+            status, reason = "corrupt", "The primary HEIC/HEIF image could not be decoded."
+    return fields, orientation, thumbnail, containers, status, reason, metadata_available
+
+
 def inspect_metadata(filepath: str, allowed_roots, expected_identity=None) -> dict:
-    """Read-only metadata report for one JPEG or PNG file.
+    """Read-only metadata report for one JPEG, PNG, or HEIC/HEIF file.
 
     One checked read (see _read_checked_snapshot) produces an immutable
     snapshot; containers, fields, orientation, thumbnail, and integrity
@@ -374,10 +468,19 @@ def inspect_metadata(filepath: str, allowed_roots, expected_identity=None) -> di
     filepath, data, identity = _read_checked_snapshot(filepath, allowed_roots)
     if expected_identity is not None and identity != tuple(expected_identity):
         raise ValueError("Photo changed since the scan; run Exif Info again")
-    is_jpeg = Path(filepath).suffix.lower() in JPEG_EXTS
-    containers = _jpeg_segments(data) if is_jpeg else _png_chunks(data)
-    fields, orientation, thumbnail = _snapshot_fields(data, is_jpeg)
-    integrity = _snapshot_integrity(data, is_jpeg)
+    ext = Path(filepath).suffix.lower()
+    is_heif = ext in HEIC_EXTS
+    is_jpeg = ext in JPEG_EXTS
+    metadata_available = True
+    if is_heif:
+        fields, orientation, thumbnail, containers, status, reason, metadata_available = (
+            _heif_snapshot(data)
+        )
+    else:
+        containers = _jpeg_segments(data) if is_jpeg else _png_chunks(data)
+        fields, orientation, thumbnail = _snapshot_fields(data, is_jpeg)
+        integrity = _snapshot_integrity(data, is_jpeg)
+        status, reason = integrity["integrity"], integrity["integrity_reason"]
 
     table = []
     if fields.get("gps_lat") is not None and fields.get("gps_lng") is not None:
@@ -427,14 +530,14 @@ def inspect_metadata(filepath: str, allowed_roots, expected_identity=None) -> di
     return {
         "path": filepath,
         "filename": Path(filepath).name,
-        "format": "JPEG" if is_jpeg else "PNG",
+        "format": "HEIC/HEIF" if is_heif else "JPEG" if is_jpeg else "PNG",
         "file_size": len(data),
         "read_only": True,
-        "integrity": integrity["integrity"],
-        "integrity_reason": integrity["integrity_reason"],
-        # Only a file that passed the integrity check may be exported by a
-        # later slice. Corrupted or uncertain input produces no output.
-        "export_ready": integrity["integrity"] == "ok",
+        "integrity": status,
+        "integrity_reason": reason,
+        "export_supported": not is_heif,
+        "export_ready": not is_heif and status == "ok",
+        "metadata_available": metadata_available,
         "metadata_source": "built-in" if fields.get("has_exif") else None,
         "has_exif": bool(fields.get("has_exif")),
         "has_gps": fields.get("gps_lat") is not None,
@@ -444,10 +547,10 @@ def inspect_metadata(filepath: str, allowed_roots, expected_identity=None) -> di
         "containers": containers,
         "would_remove": [f"{c['name']} ({c['kind']}, {c['bytes']} bytes)" for c in removable],
         "would_keep": [
-            "Image data, unchanged",
+            "Image data" if is_heif else "Image data, unchanged",
             "Display data such as the ICC profile, so the copy still displays as the original does",
         ],
-        "limits": LIMITS,
+        "limits": LIMITS + _HEIF_LIMITS if is_heif else LIMITS,
     }
 
 
@@ -456,7 +559,7 @@ _MAX_SELECTIONS = 4096
 
 
 class ReportSelections:
-    """Short-lived capabilities for JPEG/PNG files found by an Exif scan.
+    """Short-lived capabilities for supported images found by an Exif scan.
 
     The report route accepts only a token issued here, never a caller
     supplied path. Each token is bound to the file identity recorded at
@@ -506,7 +609,7 @@ class ReportSelections:
 
     def remember(self, filepath: str, scan=None):
         ext = Path(filepath).suffix.lower()
-        if ext not in JPEG_EXTS and ext not in PNG_EXTS:
+        if ext not in _REPORT_EXTS:
             return None
         parent = Path(os.path.realpath(os.path.dirname(filepath)))
         name = os.path.basename(filepath)

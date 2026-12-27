@@ -126,6 +126,27 @@ def _parse_heif_structure_stream(f, file_size: int):
     return result
 
 
+def _heif_structure_issue(heif, file_size: int):
+    """("partial", reason) when the container runs past the file, else None."""
+    cut_items = {item for item, end in heif["extents"] if end > file_size}
+    expected_end = max([end for _, end in heif["extents"]] + [file_size])
+    pct = round((expected_end - file_size) / expected_end * 100, 3)
+    if cut_items:
+        coded = {i for i, t in heif["items"].items() if t in _HEIF_CODED_ITEMS}
+        cut_tiles = cut_items & coded
+        what = (
+            f"{len(cut_tiles)} of {len(coded)} image tiles are incomplete or missing"
+            if coded
+            else f"{len(cut_items)} data items run past the end of the file"
+        )
+        return "partial", f"HEIC file is truncated: {what} (~{pct}% of file corrupted)"
+    if heif["truncated_box"]:
+        return "partial", (
+            f"HEIC file is truncated: '{heif['truncated_box']}' box runs past the end of the file"
+        )
+    return None
+
+
 def check_heic(filepath: str):
     try:
         file_size = os.path.getsize(filepath)
@@ -151,23 +172,8 @@ def check_heic_stream(f, file_size: int):
         if heif is None:
             return "corrupt", "No valid HEIF/HEIC container structure (missing ftyp box)"
 
-        cut_items = {item for item, end in heif["extents"] if end > file_size}
-        expected_end = max([end for _, end in heif["extents"]] + [file_size])
-        pct = round((expected_end - file_size) / expected_end * 100, 3)
-        if cut_items:
-            coded = {i for i, t in heif["items"].items() if t in _HEIF_CODED_ITEMS}
-            cut_tiles = cut_items & coded
-            what = (
-                f"{len(cut_tiles)} of {len(coded)} image tiles are incomplete or missing"
-                if coded
-                else f"{len(cut_items)} data items run past the end of the file"
-            )
-            return "partial", f"HEIC file is truncated: {what} (~{pct}% of file corrupted)"
-        if heif["truncated_box"]:
-            return "partial", (
-                f"HEIC file is truncated: '{heif['truncated_box']}' box "
-                f"runs past the end of the file"
-            )
+        if issue := _heif_structure_issue(heif, file_size):
+            return issue
 
         try:
             from pillow_heif import register_heif_opener
