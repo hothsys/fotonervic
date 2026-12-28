@@ -28,7 +28,10 @@ def check_generic_pillow_stream(f, file_size: int):
 
         f.seek(0)
         img = Image.open(f)
-        img.load()
+        # Every frame: a cut multi-page TIFF or GIF can still have a good first one
+        for frame in range(getattr(img, "n_frames", 1)):
+            img.seek(frame)
+            img.load()
         return "ok", None
 
     except PermissionError:
