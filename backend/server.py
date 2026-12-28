@@ -862,12 +862,16 @@ class ScannerHandler(SimpleHTTPRequestHandler):
             return self._send_json({"error": "A valid photo size is required."}, 400)
         if not 0 < size <= MAX_EXPORT_BYTES:
             return self._send_json({"error": "Choose a photo up to 64 MiB."}, 413)
+        selection = self.headers.get("X-Fotonervic-Destination", "")
         if not _EXPORT_LOCK.acquire(blocking=False):
             return self._send_json(
-                {"error": "Another export is running. Try again when it finishes."}, 409
+                {
+                    "error": "Another export is running. Try again when it finishes.",
+                    "selection": selection,
+                },
+                409,
             )
         try:
-            selection = self.headers.get("X-Fotonervic-Destination", "")
             with _EXPORT_DESTINATIONS.claim(selection) as dest:
                 old_timeout = self.connection.gettimeout()
                 try:
@@ -876,32 +880,30 @@ class ScannerHandler(SimpleHTTPRequestHandler):
                 finally:
                     self.connection.settimeout(old_timeout)
                 if len(data) != size:
-                    return self._send_json({"error": "The photo upload did not finish."}, 400)
-                result = scrub_snapshot(data)
-                name = write_new_copy(dest, result)
+                    body, status = {"error": "The photo upload did not finish."}, 400
+                else:
+                    result = scrub_snapshot(data)
+                    body = {
+                        "filename": write_new_copy(dest, result),
+                        "format": result.format,
+                        "image_data_reencoded": result.image_data_reencoded,
+                    }
+                    status = 201
         except TimeoutError:
-            return self._send_json({"error": "The photo upload timed out."}, 408)
+            body, status = {"error": "The photo upload timed out."}, 408
         except FileExistsError:
-            return self._send_json(
-                {"error": "The generated name already exists. Choose the folder again and retry."},
-                409,
-            )
+            body, status = {"error": "The generated name already exists. Try again."}, 409
         except UnsafeExport as exc:
-            return self._send_json({"error": str(exc)}, 422)
+            body, status = {"error": str(exc)}, 422
         except OSError:
-            return self._send_json(
-                {"error": "Could not safely write a new file in that folder."}, 422
-            )
+            body, status = {"error": "Could not safely write a new file in that folder."}, 422
         finally:
+            # Keep the verified folder selected for the next photo
+            renewed = _EXPORT_DESTINATIONS.renew(selection)
             _EXPORT_LOCK.release()
-        self._send_json(
-            {
-                "filename": name,
-                "format": result.format,
-                "image_data_reencoded": result.image_data_reencoded,
-            },
-            201,
-        )
+        if renewed:
+            body["selection"] = renewed
+        self._send_json(body, status)
 
     def _handle_reveal(self):
         data = self._read_json_body()

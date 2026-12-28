@@ -44,10 +44,21 @@ class ExportDestinations:
     def __init__(self):
         self._lock = threading.Lock()
         self._selections = {}
+        self._claimed = {}
 
     def remember(self, canonical_path):
         with _open_absolute_folder(canonical_path) as fd:
             identity = _identity(fd)
+        return self._issue(canonical_path, identity)
+
+    def renew(self, token):
+        """A fresh single-use selection for the folder `token` just verified,
+        or None. It keeps the original identity, so a later swap is refused."""
+        with self._lock:
+            claimed = self._claimed.pop(token, None)
+        return self._issue(*claimed) if claimed else None
+
+    def _issue(self, canonical_path, identity):
         token = secrets.token_urlsafe(24)
         now = time.monotonic()
         with self._lock:
@@ -75,4 +86,6 @@ class ExportDestinations:
         with _open_absolute_folder(path) as fd:
             if _identity(fd) != identity:
                 raise UnsafeExport("Output folder changed. Choose it again before exporting.")
+            with self._lock:
+                self._claimed[token] = (path, identity)
             yield fd

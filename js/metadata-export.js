@@ -31,6 +31,7 @@ metadataExportForm.addEventListener("submit", async (event) => {
   const selection = metadataExportDestination;
   const destination = document.getElementById("metadata-export-folder").textContent;
   for (const input of [submit, metadataExportBrowse, metadataExportFile]) input.disabled = true;
+  let nextSelection = "";
   metadataExportStatus.textContent = "Checking and exporting photo…";
   try {
     const response = await fetch("/api/metadata-export", {
@@ -42,8 +43,10 @@ metadataExportForm.addEventListener("submit", async (event) => {
       body: file,
     });
     const result = await response.json();
+    nextSelection = result.selection || "";
     if (!response.ok) {
-      metadataExportStatus.textContent = `${result.error || "Export was refused."} Select the output folder again to retry.`;
+      const retry = nextSelection ? "" : " Select the output folder again to retry.";
+      metadataExportStatus.textContent = `${result.error || "Export was refused."}${retry}`;
       return;
     }
     const imageData = result.image_data_reencoded
@@ -56,7 +59,7 @@ metadataExportForm.addEventListener("submit", async (event) => {
     metadataExportStatus.textContent =
       "Lost contact before confirming the export. Check the output folder before trying again.";
   } finally {
-    setMetadataExportFolder("", "");
+    setMetadataExportFolder(nextSelection ? destination : "", nextSelection);
     for (const input of [submit, metadataExportBrowse, metadataExportFile]) input.disabled = false;
   }
 });
