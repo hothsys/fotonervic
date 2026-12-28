@@ -299,8 +299,10 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Type", mimetype)
         # Names on disk can hold quotes, line breaks and non-ASCII text, none of
         # which may reach a header raw. filename* carries the real name (RFC 5987).
-        fallback = re.sub(r'[^\x20-\x7e]|["\\]', "_", filename)
-        encoded = quote(filename, safe="", errors="replace")
+        # The line-break replaces are already covered by both lines; they are spelled
+        # out so code scanning can see it.
+        fallback = re.sub(r'[^\x20-\x7e]|["\\]', "_", filename).replace("\r", "").replace("\n", "")
+        encoded = quote(filename, safe="", errors="replace").replace("\r", "").replace("\n", "")
         self.send_header(
             "Content-Disposition",
             f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}",
