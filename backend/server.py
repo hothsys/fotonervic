@@ -17,7 +17,7 @@ import threading
 import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from backend.blur.quality_model import (
     quality_model_status,
@@ -297,8 +297,15 @@ class ScannerHandler(SimpleHTTPRequestHandler):
         log.info(f"{self._route_path()}: sent {filename} ({len(data):,} bytes)")
         self.send_response(200)
         self.send_header("Content-Type", mimetype)
-        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
-        self.send_header("X-Filename", filename)
+        # Names on disk can hold quotes, line breaks and non-ASCII text, none of
+        # which may reach a header raw. filename* carries the real name (RFC 5987).
+        fallback = re.sub(r'[^\x20-\x7e]|["\\]', "_", filename)
+        encoded = quote(filename, safe="", errors="replace")
+        self.send_header(
+            "Content-Disposition",
+            f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}",
+        )
+        self.send_header("X-Filename", encoded)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)

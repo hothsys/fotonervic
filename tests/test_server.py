@@ -20,7 +20,7 @@ import threading
 import unittest
 from pathlib import Path
 from unittest import mock
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -254,6 +254,25 @@ class RepairAndSalvageEndpointTest(ServerTestCase):
         salvaged = Image.open(io.BytesIO(body))
         salvaged.load()
         self.assertEqual(salvaged.size, (600, 600))
+
+
+class DownloadNameHeaderTest(ServerTestCase):
+    def test_quoted_and_non_ascii_names_are_encoded(self):
+        root = self.make_scanned_root()
+        name = 'été "a"\r\nX-Bad: 1.jpg'
+        try:
+            good = _valid_jpeg(root / name, size=(600, 600))
+        except OSError:
+            self.skipTest("this filesystem cannot hold the name")
+        good.write_bytes(good.read_bytes()[: int(good.stat().st_size * 0.6)])
+        status, headers, _ = self.request("POST", "/api/repair-jpeg", {"filepath": str(good)})
+        self.assertEqual(status, 200)
+        self.assertIsNone(headers.get("X-Bad"))
+        real = 'été "a"\r\nX-Bad: 1_repaired.jpg'
+        self.assertEqual(unquote(headers.get("X-Filename")), real)
+        disposition = headers.get("Content-Disposition")
+        self.assertIn('filename="_t_ _a___X-Bad: 1_repaired.jpg"', disposition)
+        self.assertEqual(unquote(disposition.split("filename*=UTF-8''")[1]), real)
 
 
 class ScanStreamTest(ServerTestCase):
