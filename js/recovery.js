@@ -13,7 +13,7 @@ function extractPreview(btn) {
 
   xhr.onload = () => {
     if (xhr.status === 200) {
-      let filename = xhr.getResponseHeader("X-Filename") || "preview.jpg";
+      let filename = decodeURIComponent(xhr.getResponseHeader("X-Filename") || "preview.jpg");
       let url = URL.createObjectURL(xhr.response);
       let a = document.createElement("a");
       a.href = url;
@@ -72,7 +72,7 @@ function repairJpeg(btn) {
 
   xhr.onload = () => {
     if (xhr.status === 200) {
-      let filename = xhr.getResponseHeader("X-Filename") || "repaired.jpg";
+      let filename = decodeURIComponent(xhr.getResponseHeader("X-Filename") || "repaired.jpg");
       let url = URL.createObjectURL(xhr.response);
       let a = document.createElement("a");
       a.href = url;
@@ -139,7 +139,7 @@ function salvageImage(btn) {
 
   xhr.onload = () => {
     if (xhr.status === 200) {
-      let filename = xhr.getResponseHeader("X-Filename") || "salvaged.jpg";
+      let filename = decodeURIComponent(xhr.getResponseHeader("X-Filename") || "salvaged.jpg");
       let url = URL.createObjectURL(xhr.response);
       let a = document.createElement("a");
       a.href = url;
