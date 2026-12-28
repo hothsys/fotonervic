@@ -1,4 +1,4 @@
-"""Build a scrubbed JPEG/PNG copy from one immutable read-only snapshot."""
+"""Build a scrubbed JPEG/PNG/HEIC copy from one immutable read-only snapshot."""
 
 import io
 import os
@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from PIL import Image, ImageChops, ImageFile, ImageStat
 from PIL.ExifTags import IFD
 
+from backend.heic_export import UnsupportedHeic, scrub_heic
 from backend.pilflag import flag_lock
 
 MAX_EXPORT_BYTES = 64 * 1024 * 1024
@@ -216,7 +217,14 @@ def _encode_upright(image, image_format, orientation, display):
 
 
 def scrub_snapshot(data: bytes) -> ScrubbedImage:
-    """Strip supported metadata; normalize non-upright copies only."""
+    """Strip supported metadata; normalize non-upright JPEG/PNG copies only."""
+    if data[4:8] == b"ftyp":
+        if len(data) > MAX_EXPORT_BYTES:
+            raise UnsafeExport("Image is empty or exceeds the export size limit.")
+        try:
+            return ScrubbedImage(scrub_heic(data), "HEIF", False)
+        except UnsupportedHeic as exc:
+            raise UnsafeExport(str(exc)) from exc
     image, image_format, orientation = _decode(data)
     stripped, display = _strip_png(data) if image_format == "PNG" else (_strip_jpeg(data), set())
     reencoded = orientation != 1
@@ -247,9 +255,9 @@ def scrub_snapshot(data: bytes) -> ScrubbedImage:
 
 
 def _new_copy_name(image_format):
-    if image_format not in ("JPEG", "PNG"):
-        raise UnsafeExport("Export supports JPEG and PNG only.")
-    suffix = "jpg" if image_format == "JPEG" else "png"
+    suffix = {"JPEG": "jpg", "PNG": "png", "HEIF": "heic"}.get(image_format)
+    if not suffix:
+        raise UnsafeExport("Export supports JPEG, PNG, and HEIC/HEIF only.")
     return f"scrubbed-{secrets.token_hex(12)}.{suffix}"
 
 
