@@ -46,6 +46,7 @@ function startScan() {
   document.getElementById("p-issues").textContent = "0";
   document.getElementById("p-eta").textContent = "";
   document.getElementById("p-current").textContent = "Starting\u2026";
+  document.getElementById("p-current").style.color = "";
 
   rememberScanDir(dir);
 
@@ -101,6 +102,12 @@ function handleEvent(ev) {
         ev.type === "complete"
           ? `\u2713 Done: scanned ${(ev.scanned || 0).toLocaleString()} files in ${ev.elapsed}s`
           : `Cancelled after ${(ev.scanned || 0).toLocaleString()} files`;
+      if (ev.skipped_links?.length) {
+        document.getElementById("p-current").style.color = "#f59e0b";
+        const n = ev.skipped_links.length;
+        document.getElementById("p-current").textContent +=
+          `. Warning: ${n} linked folder${n === 1 ? "" : "s"} not scanned: ${ev.skipped_links.join(", ")}`;
+      }
       document.getElementById("p-current").classList.remove("scanning-pulse");
       document.getElementById("s-scanned").textContent = (ev.scanned || 0).toLocaleString();
       updateSummary();

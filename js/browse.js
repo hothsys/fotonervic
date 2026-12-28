@@ -115,12 +115,19 @@ async function startDirCount() {
       );
     } else if (ev.type === "complete") {
       stopDirCount();
+      const skipped = ev.skipped_links
+        ? ` \u00b7 ${plural(ev.skipped_links, "linked folder")} not included`
+        : "";
       if (ev.photos + ev.videos === 0) {
-        show(`No photos or videos found (${plural(ev.folders, "folder")} searched)`, "problem");
+        show(
+          `No photos or videos found (${plural(ev.folders, "folder")} searched)${skipped}`,
+          "problem",
+        );
       } else {
         show(
           `${plural(ev.photos, "photo")} and ${plural(ev.videos, "video")} in ${plural(ev.folders, "folder")}` +
-            (ev.videos ? " \u00b7 Blur Check checks photos only" : ""),
+            (ev.videos ? " \u00b7 Blur Check checks photos only" : "") +
+            skipped,
         );
       }
     } else if (ev.type === "error") {
