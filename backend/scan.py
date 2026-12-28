@@ -19,6 +19,15 @@ scan_state = {
 }
 
 
+def _linked_folders(root, dp, dirs):
+    """Symlinked folders under dp, relative to the scan root."""
+    return [
+        os.path.relpath(os.path.join(dp, d), root)
+        for d in sorted(dirs)
+        if os.path.islink(os.path.join(dp, d))
+    ]
+
+
 # ─── Directory scanner (generator) ────────────────────────────────────────────
 
 
@@ -36,11 +45,13 @@ def scan_directory_gen(root_dir: str, cancel: threading.Event):
     # Count total files first
     yield {"type": "status", "message": "Counting image files…"}
     all_files = []
+    skipped_links = []  # symlinked folders are not entered, so say so
     for dp, dirs, files in os.walk(root, followlinks=False):
         if cancel.is_set():
             yield {"type": "cancelled", "scanned": 0, "issues": 0}
             return
         dirs.sort()
+        skipped_links.extend(_linked_folders(root, dp, dirs))
         for f in sorted(files):
             if Path(f).suffix.lower() in SUPPORTED_EXTENSIONS:
                 all_files.append((dp, f))
@@ -71,7 +82,12 @@ def scan_directory_gen(root_dir: str, cancel: threading.Event):
         _check_worker, all_files, cancel
     ):
         if cancel.is_set():
-            yield {"type": "cancelled", "scanned": scanned, "issues": issues}
+            yield {
+                "type": "cancelled",
+                "scanned": scanned,
+                "issues": issues,
+                "skipped_links": skipped_links,
+            }
             return
         scanned += 1
 
@@ -116,6 +132,7 @@ def scan_directory_gen(root_dir: str, cancel: threading.Event):
         "scanned": scanned,
         "issues": issues,
         "elapsed": round(elapsed, 1),
+        "skipped_links": skipped_links,
     }
 
 
@@ -138,12 +155,13 @@ def count_media_gen(root_dir: str, cancel: threading.Event):
         yield {"type": "error", "reason": "not_dir"}
         return
 
-    photos = videos = folders = 0
+    photos = videos = folders = skipped_links = 0
     start = last = time.time()
-    for _dp, _dirs, files in os.walk(root, followlinks=False):
+    for dp, dirs, files in os.walk(root, followlinks=False):
         if cancel.is_set():
             return
         folders += 1
+        skipped_links += len(_linked_folders(root, dp, dirs))
         for f in files:
             ext = Path(f).suffix.lower()
             if ext in VIDEO_EXTS:
@@ -159,5 +177,6 @@ def count_media_gen(root_dir: str, cancel: threading.Event):
         "photos": photos,
         "videos": videos,
         "folders": folders,
+        "skipped_links": skipped_links,
         "elapsed": round(time.time() - start, 2),
     }
