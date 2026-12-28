@@ -202,6 +202,23 @@ class FolderSelectionTests(unittest.TestCase):
             with self.assertRaises(OSError), picks.claim(token):
                 self.fail("replacement symlink was accepted")
 
+    def test_renew_keeps_the_verified_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve() / "destination"
+            folder.mkdir()
+            picks = ExportDestinations()
+            token = picks.remember(str(folder))
+            self.assertIsNone(picks.renew(token))
+            with picks.claim(token):
+                pass
+            renewed = picks.renew(token)
+            self.assertNotEqual(renewed, token)
+            folder.rename(folder.with_name("moved"))
+            folder.mkdir()
+            with self.assertRaises(UnsafeExport), picks.claim(renewed):
+                self.fail("replacement folder was accepted")
+            self.assertIsNone(picks.renew(renewed))
+
 
 class ExportApiTests(unittest.TestCase):
     @classmethod
@@ -266,6 +283,7 @@ class ExportApiTests(unittest.TestCase):
             token = selected()
             status, result = submit(token)
             self.assertEqual(status, 201)
+            renewed = result.pop("selection")
             name = result["filename"]
             self.assertRegex(name, r"^scrubbed-[0-9a-f]{24}\.png$")
             self.assertEqual(
@@ -273,6 +291,13 @@ class ExportApiTests(unittest.TestCase):
             )
             self.assertEqual(submit(token)[0], 422)
             self.assertEqual(sorted(f.name for f in root.iterdir()), [name, "source.png"])
+            # The same folder stays selected, also after a refused photo
+            status, refused = submit(renewed, body=b"broken")
+            self.assertEqual(status, 422)
+            status, second = submit(refused["selection"])
+            self.assertEqual(status, 201)
+            self.assertNotEqual(second["filename"], name)
+            (root / second["filename"]).unlink()
             self.assertEqual(source.read_bytes(), data)
             with Image.open(root / name) as exported:
                 self.assertEqual(exported.size, (16, 24))
